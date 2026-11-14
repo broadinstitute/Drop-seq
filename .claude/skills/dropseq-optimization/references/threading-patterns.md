@@ -20,7 +20,14 @@ Model: `SingleCellRnaSeqMetricsCollector` (`SingleCellRnaSeqMetricsAccumulator`)
 - Useful ceiling is typically 2-4 threads (writer-bound) unless there are many outputs/inputs.
 - Production is often 1 UGER slot, so thread options help less there. The JVM may size pools from the whole node (consider `-XX:ActiveProcessorCount=<slots>` in `JAVA_OPTS`). The launcher appends `-Xmx4g` after `JAVA_OPTS=-Xmx16g` (last wins, not verified).
 
-## D. Memory
+## D. What `--NUM_THREADS N` counts (audit of the code, 2026-11-14; not measured)
+Convention to follow for new tools ("N+1"): `NUM_THREADS` counts the threads added beyond the main thread; the main thread (decode, route, consume) is the one extra and is not counted. N=1 is the plain serial path. A reader count of 1 is the stock reader on the main thread, so it adds no thread.
+- Consistent (N helper threads + main): BAM-pool tools (`GatherReadQualityMetrics`, `BamTagHistogram`, `SelectCellsByNumTranscripts`, `DigitalExpression`), `CountBarcodeSequences`, and the compute-pool tools where the main thread just waits (edit-distance tools, `ComputeUMISharing`, `CensusSeq`, `CountUnmatchedSampleIndices`, `DownsampleTranscriptsAndQuantiles`).
+- More threads than N+1 (extra uncounted helper threads): `TagReadWithGeneFunction` (+ ordered writer), `MarkChimericReads` (+ async writer), `GatherDigitalAlleleCounts` and `AssignCellsToSamples` (+ VCF line-cutting thread, + VCF output writer).
+- htsjdk async IO (a reader on one unaligned file under `ReadMode.AUTO`, or the async BAM writer in `CorrectScrnaReadPairs` and `MarkChimericReads`) adds exactly one I/O thread regardless of N. That thread is outside the N+1 count, and more reader threads cannot add to it.
+- **Inconsistent: N includes the main thread when the reader count is 1** (so N=2 is only main + one helper): `SingleCellRnaSeqMetricsCollector` (committed that way; to be changed to N workers), `CorrectScrnaReadPairs` (N-1 readers + writer), `AbstractSplitBamClp` tools (`SplitBamByCell`, `CorrectAndSplitScrnaReadPairs`: readers (N+1)/2 + writers). Not changed yet; do not copy their split rule for new tools.
+
+## E. Memory
 Thread count raises RSS (in-flight batches, decode pool, per-file read-ahead, per-output batches). Measure peak RSS with `/usr/bin/time -l` against the Nextflow `-m` setting (production: 80% of VM memory) and give the user the number; try a smaller `-Xmx` to find the real minimum when the heap was at its cap.
 
 ## E. Text input read-ahead: `BatchedReadAheadIterator` (`utils.io`)
