@@ -44,8 +44,12 @@ import picard.metrics.PerUnitMetricCollector;
  * The result does not depend on the order reads arrive, so this is only for collectors whose per-cell state is
  * order independent.
  * <p>
- * Usage: call {@link #accept} for each read, then {@link #finish()} once.  {@link #finish()} must be called before
- * the collectors are read.
+ * Optionally, reads can also be given to "remainder" collectors (one per worker, shared by all cells) with
+ * {@link #acceptRemainder}.  A remainder entry goes to the same worker as the read's cell, so a read is only ever touched by one
+ * worker thread even when it is given to both its cell collector and a remainder collector.
+ * <p>
+ * Usage: call {@link #accept} / {@link #acceptRemainder} for each read, then {@link #finish()} once.  {@link #finish()}
+ * must be called before the collectors are read.
  */
 class SingleCellRnaSeqMetricsAccumulator {
 
@@ -90,17 +94,35 @@ class SingleCellRnaSeqMetricsAccumulator {
     private final List<Batch> pending = new ArrayList<>();
     private final List<Thread> threads = new ArrayList<>();
     private final AtomicReference<Throwable> failure = new AtomicReference<>();
+    private final List<? extends PerUnitMetricCollector<?, ?, SAMRecord>> remainder;
+    private final List<? extends PerUnitMetricCollector<?, ?, SAMRecord>> mtReadRemainder;
+    private int nextWorkerForUnlabeledRead = 0;
+
+    SingleCellRnaSeqMetricsAccumulator(final Map<String, ? extends PerUnitMetricCollector<?, ?, SAMRecord>> collectorsByCell,
+                                       final int numWorkers) {
+        this(collectorsByCell, numWorkers, null, null);
+    }
 
     /**
      * @param collectorsByCell the collector of each cell to accept.  Reads of other cells are rejected by {@link #accept}.
      * @param numWorkers number of worker threads.  0 means each read is processed inline on the calling thread.
+     * @param remainder collectors that take reads regardless of cell, one per worker (one if there are no workers), or null.
+     *             Worker i only ever touches remainder.get(i).
+     * @param mtReadRemainder a second set of collectors, same size and order as remainder, used by {@link #acceptRemainder} when
+     *             mtRead is true (the same shards, counting the read differently).  May be null if that is never used.
      */
     SingleCellRnaSeqMetricsAccumulator(final Map<String, ? extends PerUnitMetricCollector<?, ?, SAMRecord>> collectorsByCell,
-                                       final int numWorkers) {
+                                       final int numWorkers,
+                                       final List<? extends PerUnitMetricCollector<?, ?, SAMRecord>> remainder,
+                                       final List<? extends PerUnitMetricCollector<?, ?, SAMRecord>> mtReadRemainder) {
         this.numWorkers = numWorkers;
+        this.remainder = remainder;
+        this.mtReadRemainder = mtReadRemainder;
+        if (remainder != null && remainder.size() != Math.max(1, numWorkers))
+            throw new IllegalArgumentException("Need one remainder collector per worker (or one with no workers)");
         this.targets = new HashMap<>(collectorsByCell.size() * 2);
         for (final Map.Entry<String, ? extends PerUnitMetricCollector<?, ?, SAMRecord>> e : collectorsByCell.entrySet()) {
-            final int worker = numWorkers == 0 ? 0 : (e.getKey().hashCode() & Integer.MAX_VALUE) % numWorkers;
+            final int worker = workerFor(e.getKey());
             targets.put(e.getKey(), new Target(e.getValue(), worker));
         }
         for (int i = 0; i < numWorkers; i++) {
@@ -126,14 +148,43 @@ class SingleCellRnaSeqMetricsAccumulator {
             target.collector.acceptRecord(rec);
             return true;
         }
-        final Batch batch = pending.get(target.worker);
-        batch.add(target.collector, rec);
+        enqueue(target.worker, target.collector, rec);
+        return true;
+    }
+
+    /**
+     * Give a read to a remainder collector.  Works for any read, whether or not its cell was requested, and may be called
+     * in addition to {@link #accept} for the same read.  The read must not be modified after this call.
+     * @param cellBarcode the read's cell barcode, or null if it has none
+     * @param mtRead use the collector from the mtReadRemainder list instead of the one from the remainder list
+     */
+    void acceptRemainder(final String cellBarcode, final SAMRecord rec, final boolean mtRead) {
+        final int worker = workerFor(cellBarcode);
+        final PerUnitMetricCollector<?, ?, SAMRecord> collector = (mtRead ? mtReadRemainder : remainder).get(worker);
+        if (numWorkers == 0) {
+            collector.acceptRecord(rec);
+            return;
+        }
+        enqueue(worker, collector, rec);
+    }
+
+    /** The worker that handles a cell: the same formula for requested and other cells, so a cell never changes worker. */
+    private int workerFor(final String cellBarcode) {
+        if (numWorkers == 0)
+            return 0;
+        if (cellBarcode == null)
+            return (nextWorkerForUnlabeledRead++ & Integer.MAX_VALUE) % numWorkers;
+        return (cellBarcode.hashCode() & Integer.MAX_VALUE) % numWorkers;
+    }
+
+    private void enqueue(final int worker, final PerUnitMetricCollector<?, ?, SAMRecord> collector, final SAMRecord rec) {
+        final Batch batch = pending.get(worker);
+        batch.add(collector, rec);
         if (batch.size == BATCH_SIZE) {
             checkFailure();
-            put(target.worker, batch);
-            pending.set(target.worker, new Batch(BATCH_SIZE));
+            put(worker, batch);
+            pending.set(worker, new Batch(BATCH_SIZE));
         }
-        return true;
     }
 
     /** Flush, wait for all workers, and rethrow any worker failure. */
