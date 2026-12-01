@@ -265,9 +265,9 @@ public class SingleCellRnaSeqMetricsCollectorTest {
 		final File merged = File.createTempFile("MergeRnaSeqMetrics.", ".merged.txt");
 		merged.deleteOnExit();
 		Assert.assertEquals(new MergeRnaSeqMetrics().instanceMain(new String[] {
-				"--INPUT", runBulkToFile(parts[0], cells, 10, 1, 2).getPath(),
-				"--INPUT", runBulkToFile(parts[1], cells, 10, 1, 2).getPath(),
-				"--OUTPUT", merged.getPath() }), 0);
+				"INPUT=" + runBulkToFile(parts[0], cells, 10, 1, 2).getPath(),
+				"INPUT=" + runBulkToFile(parts[1], cells, 10, 1, 2).getPath(),
+				"OUTPUT=" + merged.getPath() }), 0);
 		assertSameMetrics(readSingleMetric(merged), whole, "merged slices");
 	}
 
@@ -283,11 +283,11 @@ public class SingleCellRnaSeqMetricsCollectorTest {
 		final File picardOut = File.createTempFile("CollectRnaSeqMetrics.", ".rna_metrics");
 		picardOut.deleteOnExit();
 		Assert.assertEquals(new CollectRnaSeqMetrics().instanceMain(new String[] {
-				"--INPUT", this.IN_BAM.getPath(),
-				"--OUTPUT", picardOut.getPath(),
-				"--REF_FLAT", BARNYARD + "mm10.refFlat.gz",
-				"--RIBOSOMAL_INTERVALS", BARNYARD + "mm10.rRNA.intervals",
-				"--STRAND_SPECIFICITY", "NONE" }), 0);
+				"INPUT=" + this.IN_BAM.getPath(),
+				"OUTPUT=" + picardOut.getPath(),
+				"REF_FLAT=" + BARNYARD + "mm10.refFlat.gz",
+				"RIBOSOMAL_INTERVALS=" + BARNYARD + "mm10.rRNA.intervals",
+				"STRAND_SPECIFICITY=NONE" }), 0);
 		final RnaSeqMetrics expected = readSingleMetric(picardOut);
 		Assert.assertTrue(expected.PF_BASES > 0);
 
