@@ -25,15 +25,26 @@ package org.broadinstitute.dropseqrna.barnyard;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 import org.apache.commons.io.FileUtils;
+import org.broadinstitute.dropseqrna.metrics.MergeRnaSeqMetrics;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import htsjdk.samtools.SAMFileWriter;
+import htsjdk.samtools.SAMFileWriterFactory;
+import htsjdk.samtools.SAMRecord;
+import htsjdk.samtools.SamReader;
+import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.metrics.MetricsFile;
+import htsjdk.samtools.util.IOUtil;
+import picard.analysis.CollectRnaSeqMetrics;
 import picard.analysis.RnaSeqMetrics;
 import picard.analysis.directed.RnaSeqMetricsCollector;
 
@@ -182,6 +193,134 @@ public class SingleCellRnaSeqMetricsCollectorTest {
 			Assert.assertEquals(c.doWork(), 0);
 			Assert.assertTrue(FileUtils.contentEquals(outFile, expectedOutFile), "threads=" + threads);
 		}
+	}
+
+	private static final String BARNYARD = "testdata/org/broadinstitute/transcriptome/barnyard/";
+
+	/** The bulk output of a run on the test BAM with the given settings. */
+	private RnaSeqMetrics runBulk(final File cellBarcodeFile, final int readMQ, final int readerThreads, final int workerThreads) throws IOException {
+		return readSingleMetric(runBulkToFile(this.IN_BAM, cellBarcodeFile, readMQ, readerThreads, workerThreads));
+	}
+
+	private File runBulkToFile(final File bam, final File cellBarcodeFile, final int readMQ, final int readerThreads, final int workerThreads)
+			throws IOException {
+		final SingleCellRnaSeqMetricsCollector c = new SingleCellRnaSeqMetricsCollector();
+		final File outFile = File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".output.txt");
+		final File bulkFile = File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".bulk.txt");
+		outFile.deleteOnExit();
+		bulkFile.deleteOnExit();
+		c.INPUT = Arrays.asList(bam);
+		c.MT_SEQUENCE = Arrays.asList("MT");
+		c.OUTPUT = outFile;
+		c.OUTPUT_BULK = bulkFile;
+		c.ANNOTATIONS_FILE = new File(BARNYARD + "mm10.refFlat.gz");
+		c.RIBOSOMAL_INTERVALS = new File(BARNYARD + "mm10.rRNA.intervals");
+		c.STRAND_SPECIFICITY = RnaSeqMetricsCollector.StrandSpecificity.NONE;
+		c.CELL_BC_FILE = cellBarcodeFile;
+		c.READ_MQ = readMQ;
+		c.READER_THREADS = readerThreads;
+		c.WORKER_THREADS = workerThreads;
+		Assert.assertEquals(c.doWork(), 0);
+		return bulkFile;
+	}
+
+	private static RnaSeqMetrics readSingleMetric(final File file) throws IOException {
+		final MetricsFile<RnaSeqMetrics, Integer> metricsFile = new MetricsFile<>();
+		metricsFile.read(IOUtil.openFileForBufferedReading(file));
+		Assert.assertEquals(metricsFile.getMetrics().size(), 1);
+		return metricsFile.getMetrics().get(0);
+	}
+
+	/** Every field except the coverage based MEDIAN_* ones, which the bulk output does not compute. */
+	private static void assertSameMetrics(final RnaSeqMetrics actual, final RnaSeqMetrics expected, final String message)
+			throws IllegalAccessException {
+		for (final Field f : RnaSeqMetrics.class.getFields()) {
+			if (f.getName().startsWith("MEDIAN_"))
+				continue;
+			Assert.assertEquals(f.get(actual), f.get(expected), message + " " + f.getName());
+		}
+	}
+
+	/** Writes the reads of a BAM to two new BAMs by read name, as two slices of one library: all records of a read stay together. */
+	private File[] splitBam(final File bam) throws IOException {
+		final File[] parts = { File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".part1.bam"),
+				File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".part2.bam") };
+		try (SamReader reader = SamReaderFactory.makeDefault().open(bam);
+				SAMFileWriter w1 = new SAMFileWriterFactory().makeBAMWriter(reader.getFileHeader(), true, parts[0]);
+				SAMFileWriter w2 = new SAMFileWriterFactory().makeBAMWriter(reader.getFileHeader(), true, parts[1])) {
+			for (final SAMRecord r : reader)
+				((r.getReadName().hashCode() % 2 == 0) ? w1 : w2).addAlignment(r);
+		}
+		for (final File f : parts)
+			f.deleteOnExit();
+		return parts;
+	}
+
+	/** Slices of a library are merged with MergeRnaSeqMetrics: the merge of the bulk output of the parts is the bulk output of the whole. */
+	@Test
+	public void testBulkOfSlicesMergesToBulkOfWhole() throws Exception {
+		final File cells = new File(BARNYARD + "SingleCellRnaSeqMetricsCollector.cellBarcodes.txt");
+		final RnaSeqMetrics whole = runBulk(cells, 10, 1, 2);
+		final File[] parts = splitBam(this.IN_BAM);
+		final File merged = File.createTempFile("MergeRnaSeqMetrics.", ".merged.txt");
+		merged.deleteOnExit();
+		Assert.assertEquals(new MergeRnaSeqMetrics().instanceMain(new String[] {
+				"--INPUT", runBulkToFile(parts[0], cells, 10, 1, 2).getPath(),
+				"--INPUT", runBulkToFile(parts[1], cells, 10, 1, 2).getPath(),
+				"--OUTPUT", merged.getPath() }), 0);
+		assertSameMetrics(readSingleMetric(merged), whole, "merged slices");
+	}
+
+	private File cellBarcodeFileWithOneCell() throws IOException {
+		final File f = File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".cells.txt");
+		f.deleteOnExit();
+		Files.write(f.toPath(), Arrays.asList("TTCGCCCGGCTT"));
+		return f;
+	}
+
+	@Test
+	public void testBulkMatchesPicard() throws Exception {
+		final File picardOut = File.createTempFile("CollectRnaSeqMetrics.", ".rna_metrics");
+		picardOut.deleteOnExit();
+		Assert.assertEquals(new CollectRnaSeqMetrics().instanceMain(new String[] {
+				"--INPUT", this.IN_BAM.getPath(),
+				"--OUTPUT", picardOut.getPath(),
+				"--REF_FLAT", BARNYARD + "mm10.refFlat.gz",
+				"--RIBOSOMAL_INTERVALS", BARNYARD + "mm10.rRNA.intervals",
+				"--STRAND_SPECIFICITY", "NONE" }), 0);
+		final RnaSeqMetrics expected = readSingleMetric(picardOut);
+		Assert.assertTrue(expected.PF_BASES > 0);
+
+		// One selected cell and a read MQ that leaves out some reads, so reads that are not used for the per-cell output are included.
+		final File oneCell = cellBarcodeFileWithOneCell();
+		for (final int[] threads : new int[][] { { 1, 0 }, { 1, 2 } }) {
+			final String message = "workers=" + threads[1];
+			assertSameMetrics(runBulk(oneCell, 10, threads[0], threads[1]), expected, message);
+			assertSameMetrics(runBulk(new File(BARNYARD + "SingleCellRnaSeqMetricsCollector.cellBarcodes.txt"), 0, threads[0], threads[1]),
+					expected, message + " both cells, MQ 0");
+		}
+	}
+
+	@Test
+	public void testBulkDoesNotChangePerCellOutput() throws IOException {
+		final File expectedOutFile = new File(BARNYARD + "SingleCellRnaSeqMetricsCollector.expected_output.txt");
+		final SingleCellRnaSeqMetricsCollector c = new SingleCellRnaSeqMetricsCollector();
+		final File outFile = File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".output.txt");
+		final File bulkFile = File.createTempFile("SingleCellRnaSeqMetricsCollector.", ".bulk.txt");
+		outFile.deleteOnExit();
+		bulkFile.deleteOnExit();
+		c.INPUT = Arrays.asList(this.IN_BAM);
+		c.MT_SEQUENCE = Arrays.asList("MT");
+		c.OUTPUT = outFile;
+		c.OUTPUT_BULK = bulkFile;
+		c.ANNOTATIONS_FILE = new File(BARNYARD + "mm10.refFlat.gz");
+		c.RIBOSOMAL_INTERVALS = new File(BARNYARD + "mm10.rRNA.intervals");
+		c.STRAND_SPECIFICITY = RnaSeqMetricsCollector.StrandSpecificity.NONE;
+		c.CELL_BC_FILE = new File(BARNYARD + "SingleCellRnaSeqMetricsCollector.cellBarcodes.txt");
+		c.READ_MQ = 0;
+		c.NUM_THREADS = 3;
+		Assert.assertEquals(c.doWork(), 0);
+		Assert.assertTrue(FileUtils.contentEquals(outFile, expectedOutFile));
 	}
 
 	@Test

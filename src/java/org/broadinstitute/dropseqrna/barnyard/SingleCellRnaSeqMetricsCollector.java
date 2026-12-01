@@ -39,6 +39,7 @@ import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.dropseqrna.TranscriptomeException;
 import org.broadinstitute.dropseqrna.annotation.GeneAnnotationReader;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
+import org.broadinstitute.dropseqrna.metrics.MergeRnaSeqMetrics;
 import org.broadinstitute.dropseqrna.utils.FileListParsingUtils;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamFileMergeUtil;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamHeaderAndIterator;
@@ -124,6 +125,11 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
             "the calling thread reads, decodes and filters the input BAM(s) and the other threads accumulate the per-cell metrics.")
     public int NUM_THREADS = 1;
 
+    @Argument(doc="Optional output of bulk metrics over all reads in the input, whatever their cell: the same metrics as " +
+            "Picard CollectRnaSeqMetrics with METRIC_ACCUMULATION_LEVEL=ALL_READS, except that the coverage based metrics (MEDIAN_*) are 0 and " +
+            "there is no coverage histogram.  Unlike the per-cell output, READ_MQ and MT_SEQUENCE do not apply to this output.", optional = true)
+    public File OUTPUT_BULK;
+
     @Hidden
     @Argument(doc="Threads used to read and decode the input.  Must be given together with WORKER_THREADS, which then replace NUM_THREADS.", optional = true)
     public Integer READER_THREADS = null;
@@ -139,7 +145,7 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
 		List<String> cellBarcodes = getCellBarcodes(this.CELL_BC_FILE, this.INPUT, this.CELL_BARCODE_TAG, this.READ_MQ, this.NUM_CORE_BARCODES);
 		final int[] threads = getReaderAndWorkerThreads();
 		log.info("Reader threads: " + threads[0] + ", worker threads: " + threads[1]);
-		RnaSeqMetricsCollector collector = getRNASeqMetricsCollector(this.CELL_BARCODE_TAG, cellBarcodes, this.INPUT, this.STRAND_SPECIFICITY, this.RRNA_FRAGMENT_PERCENTAGE, this.READ_MQ, this.ANNOTATIONS_FILE, this.RIBOSOMAL_INTERVALS, threads[0], threads[1]);
+		RnaSeqMtMetricsCollector collector = getRNASeqMetricsCollector(this.CELL_BARCODE_TAG, cellBarcodes, this.INPUT, this.STRAND_SPECIFICITY, this.RRNA_FRAGMENT_PERCENTAGE, this.READ_MQ, this.ANNOTATIONS_FILE, this.RIBOSOMAL_INTERVALS, threads[0], threads[1], OUTPUT_BULK != null);
 		final MetricsFile<RnaSeqMetrics, Integer> file = getMetricsFile();
 		log.info("Adding metrics to file.  This may take a while, with no progress messages.");
     	collector.addAllLevelsToFile(file);
@@ -151,6 +157,8 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
 		} catch (IOException io) {
 			throw new TranscriptomeException("Problem writing file", io);
 		}
+    	if (OUTPUT_BULK != null)
+    		writeBulkMetrics(collector.getBulkMetrics());
     	return 0;
     }
 
@@ -184,22 +192,52 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
     RnaSeqMetricsCollector getRNASeqMetricsCollector(final String cellBarcodeTag, final List<String> cellBarcodes, final List<File> inBAMs,
     		final RnaSeqMetricsCollector.StrandSpecificity strand, final double rRNAFragmentPCT, final int readMQ,
     		final File annotationsFile, final File rRNAIntervalsFile, final int readerThreads, final int workerThreads) {
+    	return getRNASeqMetricsCollector(cellBarcodeTag, cellBarcodes, inBAMs, strand, rRNAFragmentPCT, readMQ, annotationsFile, rRNAIntervalsFile, readerThreads, workerThreads, false);
+    }
+
+    /**
+     * @param collectBulk if true, also gather what is needed for metrics over all reads, whatever their cell, see
+     *        {@link RnaSeqMtMetricsCollector#getBulkMetrics()}.  The per-cell metrics are used for the reads of the requested
+     *        cells, so only the other reads are accumulated a second time.
+     */
+    RnaSeqMtMetricsCollector getRNASeqMetricsCollector(final String cellBarcodeTag, final List<String> cellBarcodes, final List<File> inBAMs,
+    		final RnaSeqMetricsCollector.StrandSpecificity strand, final double rRNAFragmentPCT, final int readMQ,
+    		final File annotationsFile, final File rRNAIntervalsFile, final int readerThreads, final int workerThreads,
+    		final boolean collectBulk) {
 
     	CollectorFactory factory = new CollectorFactory(inBAMs.get(0), strand, rRNAFragmentPCT, annotationsFile, rRNAIntervalsFile);
 		final RnaSeqMtMetricsCollector collector = factory.getCollector(cellBarcodes);
 		// Reads go straight to the collector of their cell, so no read group is needed on the reads or in the header.
-		final SingleCellRnaSeqMetricsAccumulator accumulator = new SingleCellRnaSeqMetricsAccumulator(collector.getCollectorsByCell(), workerThreads);
+		final SingleCellRnaSeqMetricsAccumulator accumulator;
+		if (!collectBulk) {
+			accumulator = new SingleCellRnaSeqMetricsAccumulator(collector.getCollectorsByCell(), workerThreads);
+		} else {
+			// One collector per worker for the reads the cell collectors do not cover, so no locking.  Added up in getBulkMetrics().
+			final List<RnaSeqMtMetricsCollector.RemainderShard> shards = collector.createRemainderShards(Math.max(1, workerThreads));
+			final List<PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>> mtReadViews = new ArrayList<>(shards.size());
+			for (final RnaSeqMtMetricsCollector.RemainderShard shard : shards)
+				mtReadViews.add(shard.mtReadView());
+			accumulator = new SingleCellRnaSeqMetricsAccumulator(collector.getCollectorsByCell(), workerThreads, shards, mtReadViews);
+		}
 
 		final SamHeaderAndIterator headerAndIter = SamFileMergeUtil.mergeInputPaths(IOUtil.filesToPaths(inBAMs), false, SamReaderFactory.makeDefault(), readerThreads);
 		final CloseableIterator<SAMRecord> iter = headerAndIter.iterator;
 		final ProgressLogger p = new ProgressLogger(log, 1000000, "Accumulating metrics");
 		while (iter.hasNext()) {
 			final SAMRecord r = iter.next();
-			if (r.getMappingQuality() < readMQ)
-				continue;
 			final String cellBarcode = r.getStringAttribute(cellBarcodeTag);
-			if (cellBarcode != null && accumulator.accept(cellBarcode, r))
+			// Decide this before the read is handed to a worker.
+			final boolean mtRead = collectBulk && isMtRead(r);
+			final boolean usedForCell = r.getMappingQuality() >= readMQ && cellBarcode != null && accumulator.accept(cellBarcode, r);
+			if (usedForCell || collectBulk)
 				p.record(r);
+			if (collectBulk) {
+				// A cell's collector covers the read, except that for chrM reads it only counts bases (not what they overlap).
+				if (!usedForCell)
+					accumulator.acceptRemainder(cellBarcode, r, false);
+				else if (mtRead)
+					accumulator.acceptRemainder(cellBarcode, r, true);
+			}
 		}
 		accumulator.finish();
 		CloserUtil.close(headerAndIter.iterator);
@@ -254,11 +292,12 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
     	}
     }
 
-	private class RnaSeqMtMetricsCollector extends RnaSeqMetricsCollector {
+	class RnaSeqMtMetricsCollector extends RnaSeqMetricsCollector {
         private Set<Gene> genesWithLongEnoughTranscripts;
         // Deliberately has no initializer: makeChildCollector is called from the superclass constructor, before
         // field initializers run, and an initializer would discard the children already created.
-        private Map<String, PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>> collectorsByCell;
+        private Map<String, PerUnitRnaSeqMtMetricsCollector> collectorsByCell;
+        private List<RemainderShard> remainderShards;
 
         public RnaSeqMtMetricsCollector(final Set<MetricAccumulationLevel> accumulationLevels,
                                         final List<SAMReadGroupRecord> samRgRecords,
@@ -279,7 +318,7 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
         @Override
         protected PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord> makeChildCollector(final String sample, final String library, final String readGroup) {
             // Same as Picard's own makeChildCollector: ribosomalInitialValue is set before the superclass calls this.
-            final PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord> child =
+            final PerUnitRnaSeqMtMetricsCollector child =
                     new PerUnitRnaSeqMtMetricsCollector(sample, library, readGroup, this.ribosomalInitialValue);
             if (collectorsByCell == null)
                 collectorsByCell = new HashMap<>();
@@ -288,15 +327,104 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
         }
 
         /** The per-cell collectors (read group = cell barcode), so reads can be given to them directly. */
-        Map<String, PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>> getCollectorsByCell() {
+        Map<String, PerUnitRnaSeqMtMetricsCollector> getCollectorsByCell() {
             return collectorsByCell;
         }
 
-        private class PerUnitRnaSeqMtMetricsCollector extends PerUnitRnaSeqMetricsCollector {
+        /** Make the collectors for reads the cell collectors do not cover, one per worker.  Used by {@link #getBulkMetrics()}. */
+        List<RemainderShard> createRemainderShards(final int numShards) {
+            this.remainderShards = new ArrayList<>(numShards);
+            for (int i = 0; i < numShards; i++)
+                remainderShards.add(new RemainderShard(this.ribosomalInitialValue));
+            return remainderShards;
+        }
+
+        /**
+         * Metrics over all reads, as Picard CollectRnaSeqMetrics would report them for ALL_READS with no coverage
+         * metrics: the sum of the per-cell metrics and of the remainder shards, less the bases counted twice.
+         * Call after all reads were accumulated.  Returns a new object each time.
+         */
+        RnaSeqMetrics getBulkMetrics() {
+            // Start from an empty one: MergeRnaSeqMetrics.mergeMetrics adds everything into its first element.
+            final RnaSeqMetrics total = new RnaSeqMetrics();
+            total.RIBOSOMAL_BASES = this.ribosomalInitialValue;
+            final List<RnaSeqMetrics> toAdd = new ArrayList<>();
+            toAdd.add(total);
+            long duplicatePfBases = 0;
+            long duplicateAlignedBases = 0;
+            for (final RemainderShard shard : remainderShards) {
+                toAdd.add(shard.getRnaSeqMetrics());
+                duplicatePfBases += shard.duplicatePfBases;
+                duplicateAlignedBases += shard.duplicateAlignedBases;
+            }
+            for (final PerUnitRnaSeqMtMetricsCollector cell : collectorsByCell.values())
+                toAdd.add(cell.getRnaSeqMetrics());
+            final MergeRnaSeqMetrics merger = new MergeRnaSeqMetrics();
+            merger.mergeMetrics(toAdd);
+            // The bases of the chrM reads of a cell are in both the cell's metrics and the remainder shard's.
+            total.PF_BASES -= duplicatePfBases;
+            total.PF_ALIGNED_BASES -= duplicateAlignedBases;
+            merger.computePercentFields(total);
+            return total;
+        }
+
+        /**
+         * Collects the reads that the cell collectors do not cover, with Picard's own per-read accounting and no
+         * coverage statistics.  Only touched by one worker.
+         */
+        class RemainderShard extends PerUnitRnaSeqMetricsCollector {
+            // For chrM reads of requested cells, whose PF and aligned bases are also counted by the cell collector.
+            long duplicatePfBases = 0;
+            long duplicateAlignedBases = 0;
+
+            RemainderShard(final Long ribosomalBasesInitialValue) {
+                super(new RnaSeqMetrics(), null, null, null, ribosomalBasesInitialValue);
+            }
+
+            RnaSeqMetrics getRnaSeqMetrics() {
+                return metrics;
+            }
+
+            /**
+             * A read that a cell collector counted bases of, but did not classify by what they overlap (chrM reads).
+             * Accounts for it fully, and remembers the bases the cell counted so they can be taken off once.
+             */
+            void acceptMtRead(final SAMRecord rec) {
+                duplicatePfBases += rec.getReadLength();
+                duplicateAlignedBases += getNumAlignedBases(rec);
+                acceptRecord(rec);
+            }
+
+            /** The same shard, as a collector whose acceptRecord is {@link #acceptMtRead}. */
+            PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord> mtReadView() {
+                return new PerUnitMetricCollector<RnaSeqMetrics, Integer, SAMRecord>() {
+                    @Override
+                    public void acceptRecord(final SAMRecord rec) {
+                        acceptMtRead(rec);
+                    }
+
+                    @Override
+                    public void finish() {
+                        RemainderShard.this.finish();
+                    }
+
+                    @Override
+                    public void addMetricsToFile(final MetricsFile<RnaSeqMetrics, Integer> file) {
+                        RemainderShard.this.addMetricsToFile(file);
+                    }
+                };
+            }
+        }
+
+        class PerUnitRnaSeqMtMetricsCollector extends PerUnitRnaSeqMetricsCollector {
 
             public PerUnitRnaSeqMtMetricsCollector(final String sample, final String library, final String readGroup, final Long ribosomalBasesInitialValue) {
                 super(new RnaSeqMtMetrics(), sample, library, readGroup, ribosomalBasesInitialValue);
             }
+
+			RnaSeqMetrics getRnaSeqMetrics() {
+				return metrics;
+			}
 
 			private RnaSeqMtMetrics castMetrics() {
 				return (RnaSeqMtMetrics)metrics;
@@ -304,8 +432,7 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
 
             @Override
             public void acceptRecord(final SAMRecord rec) {
-                if (MT_SEQUENCE!=null &&  MT_SEQUENCE.contains(rec.getReferenceName()) && !rec.getReadFailsVendorQualityCheckFlag() &&
-                        !rec.isSecondaryOrSupplementary() && !rec.getReadUnmappedFlag()) {
+                if (isMtRead(rec)) {
 
                     metrics.PF_BASES += rec.getReadLength();
                     final int numAlignedBases = getNumAlignedBases(rec);
@@ -328,6 +455,24 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
             protected Set<Gene> getGenesForPickTranscripts() {
                 return genesWithLongEnoughTranscripts;
             }
+        }
+    }
+
+    /** Reads that the per-cell collectors only count bases of, as MT bases, instead of classifying them. */
+    private boolean isMtRead(final SAMRecord rec) {
+        return MT_SEQUENCE != null && MT_SEQUENCE.contains(rec.getReferenceName()) && !rec.getReadFailsVendorQualityCheckFlag() &&
+                !rec.isSecondaryOrSupplementary() && !rec.getReadUnmappedFlag();
+    }
+
+    private void writeBulkMetrics(final RnaSeqMetrics metrics) {
+        final MetricsFile<RnaSeqMetrics, Integer> file = getMetricsFile();
+        file.addMetric(metrics);
+        final BufferedWriter b = IOUtil.openFileForBufferedWriting(OUTPUT_BULK);
+        file.write(b);
+        try {
+            b.close();
+        } catch (IOException io) {
+            throw new TranscriptomeException("Problem writing file", io);
         }
     }
 
@@ -360,6 +505,7 @@ public class SingleCellRnaSeqMetricsCollector extends CommandLineProgram {
 		this.INPUT = FileListParsingUtils.expandFileList(INPUT);
 		for (final File f : INPUT) IOUtil.assertFileIsReadable(f);
 		IOUtil.assertFileIsWritable(OUTPUT);
+		if (OUTPUT_BULK != null) IOUtil.assertFileIsWritable(OUTPUT_BULK);
 		if (RIBOSOMAL_INTERVALS!=null) IOUtil.assertFileIsReadable(RIBOSOMAL_INTERVALS);
 
         if (MT_SEQUENCE == null) {
