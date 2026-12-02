@@ -49,13 +49,14 @@ jobs:
         working-directory: src/R/packages/DropSeq.${{ inputs.package_name }}
         shell: Rscript {0}
         run: |
-          install.packages(c("rcmdcheck", "roxygen2", "remotes"))
+          install.packages(c("rcmdcheck", "remotes"))
 
       - name: Install dependencies
         working-directory: src/R/packages/DropSeq.${{ inputs.package_name }}
         shell: Rscript {0}
         run: |
           remotes::install_deps(dependencies = TRUE)
+          remotes::install_version("roxygen2", version = read.dcf("DESCRIPTION")[1, "Config/roxygen2/version"], upgrade = "never")
         env:
           GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }} # this is needed because some deps are downloaded from github
 
