@@ -32,6 +32,13 @@ configurations {
 }
 
 
+// biojava pulls in log4j-slf4j-impl, an SLF4J 1.x binding that is incompatible with slf4j-api 2.x.
+// SLF4J ignores it and prints "No SLF4J providers were found" warnings, so exclude it and
+// use the SLF4J 2.x binding (log4j-slf4j2-impl) instead.
+configurations.all {
+    exclude(group = "org.apache.logging.log4j", module = "log4j-slf4j-impl")
+}
+
 dependencies {
 
     // I'm not sure why this is here -- maybe by accident?
@@ -45,6 +52,7 @@ dependencies {
     implementation("org.biojava:biojava-core:7.0.2")
     implementation("org.la4j:la4j:0.6.0")
     implementation("org.slf4j:slf4j-api:2.0.9")
+    runtimeOnly("org.apache.logging.log4j:log4j-slf4j2-impl:2.20.0")
     implementation("org.yaml:snakeyaml:2.2")
 
     implementation("com.github.samtools:htsjdk:5.0.1")

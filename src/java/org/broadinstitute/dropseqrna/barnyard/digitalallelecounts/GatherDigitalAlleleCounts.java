@@ -38,6 +38,7 @@ import java.util.Set;
 import org.apache.commons.collections4.SetUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.barnyard.BarcodeListRetrieval;
 import org.broadinstitute.dropseqrna.barnyard.GeneFunctionCommandLineBase;
@@ -188,8 +189,16 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 	@Argument(doc = "Skip duplicate reads.")
 	public boolean FILTER_PCR_DUPES = true;
 
-	@Argument(doc = "Number of threads used to decode VCF records while scanning the VCF for SNPs.  With 1, the VCF is read on the main thread as before.")
+	@Argument(doc = "Number of threads used to decode VCF records while scanning the VCF for SNPs, and, up to 2, to read and decode the input BAM.  With 1, everything is read on the main thread as before.")
 	public int NUM_THREADS = 1;
+
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that read and decode the input BAM, at least 1.  By default this is NUM_THREADS, at most "
+			+ DEFAULT_MAX_BAM_DECODE_THREADS + ".  The VCF is scanned before the BAM is read, so these threads are not taken from NUM_THREADS.", optional = true)
+	public Integer BAM_DECODE_THREADS;
+
+	// One aligned BAM stops gaining beyond about 2 reader threads.
+	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
 
 	// private final boolean AUTO_FLUSH_OUTPUTS=true;
 	private final String SNP_TAG = "YS";
@@ -230,6 +239,8 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 
 		if (this.NUM_THREADS < 1)
 			list.add("NUM_THREADS must be at least 1.");
+		if (this.BAM_DECODE_THREADS != null && this.BAM_DECODE_THREADS < 1)
+			list.add("BAM_DECODE_THREADS must be at least 1.");
 
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 
@@ -269,15 +280,16 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 
 		log.info("Selected cell barcodes for analysis [" + cellBarcodes.size() + "]");
 
-		SamHeaderAndIterator headerAndIter = SamFileMergeUtil.mergeInputPaths(
-				PicardHtsPath.toPaths(this.INPUT), false, SamReaderFactory.makeDefault());
-
 		SNPInfoCollection snpInfo = getSNPInfoCollection();
 
 		if (snpInfo.getIntervalList().size() == 0) {
 			log.error("No SNPs found, exiting!");
 			return 1;
 		}
+
+		// Opened after the VCF scan so the BAM decode threads are not idle during it.
+		SamHeaderAndIterator headerAndIter = SamFileMergeUtil.mergeInputPaths(
+				PicardHtsPath.toPaths(this.INPUT), false, SamReaderFactory.makeDefault(), getBamDecodeThreads());
 
 		Map<Interval, Double> genotypeQuality = null;
 		// select only the highest GQ SNP per read when enabled.
@@ -304,13 +316,11 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 
 		MultiCellDigitalAlleleCountsIterator multiIter = getDACIterator(sbpi, MULTI_GENES_PER_READ, snpInfo);
 
-		// sort cell barcodes alphabetically for output.
-		Collections.sort(cellBarcodes);
 		@SuppressWarnings("unused")
 		int counter = 0;
 		while (multiIter.hasNext()) {
 			MultiCellDigitalAlleleCounts mcdac = multiIter.next();
-			processMCDAC(cellBarcodes, mcdac, out, outSum, outCluster, afWriter, clusterMap);
+			processMCDAC(mcdac, out, outSum, outCluster, afWriter, clusterMap);
 
 			counter++;
 			if (counter % PROGRESS_RATE == 0)
@@ -328,13 +338,11 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 	/**
 	 * Takes all the cells for a SNP/GENE and writes out their summary statistics.
 	 * 
-	 * @param cellBarcodes The list of cells to try and write out - this provides output ordering once you're past the
-	 *                     SNP/GENE level.
 	 * @param mcdac
 	 * @param out          The per-cell output stream
 	 * @param outSum       The meta analysis output stream
 	 */
-	private void processMCDAC(final List<String> cellBarcodes, final MultiCellDigitalAlleleCounts mcdac, final PrintStream out, final PrintStream outSum,
+	private void processMCDAC(final MultiCellDigitalAlleleCounts mcdac, final PrintStream out, final PrintStream outSum,
 			final PrintStream outCluster, final GdacAlleleFrequencyWriter afOut, final Map<String, Set<String>> clusterMap) {
 
 		// collapses all DAC UMIs.
@@ -369,8 +377,9 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 			}
 		}
 
-		// loop over cells and write stats for non-empty objects.
-		for (String cell : cellBarcodes) {
+		// loop over the cells that have data at this SNP/gene, in alphabetical order, and write stats for non-empty objects.
+		// Looping over all cell barcodes instead means a lookup per cell per SNP/gene, nearly all of them misses.
+		for (String cell : mcdac.getCells()) {
 			DigitalAlleleCounts dac = mcdac.getDigitalAlleleCounts(cell);
 			// log.info(dac.getSnpInterval() + " " +dac.getCell() + " " +dac.getGene());
 
@@ -499,6 +508,12 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 
 		String h = StringUtils.join(header, "\t");
 		out.println(h);
+	}
+
+	private int getBamDecodeThreads() {
+		if (this.BAM_DECODE_THREADS != null)
+			return this.BAM_DECODE_THREADS;
+		return Math.min(this.NUM_THREADS, DEFAULT_MAX_BAM_DECODE_THREADS);
 	}
 
 	private SNPInfoCollection getSNPInfoCollection() {

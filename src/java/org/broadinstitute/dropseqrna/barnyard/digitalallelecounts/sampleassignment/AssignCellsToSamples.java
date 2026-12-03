@@ -44,6 +44,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.apache.commons.math3.stat.descriptive.moment.Mean;
 import org.broadinstitute.barclay.argparser.Argument;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.dropseqrna.barnyard.BarcodeListRetrieval;
 import org.broadinstitute.dropseqrna.barnyard.GeneFunctionCommandLineBase;
 import org.broadinstitute.dropseqrna.barnyard.ParseBarcodeFile;
@@ -207,16 +208,24 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	public Boolean DNA_MODE = false;
 
 	@Argument(doc="Logging interval for SNP sequence pileup processing")
-	public Integer SNP_LOG_RATE=1000;
+	public Integer SNP_LOG_RATE=10000;
 	
 	@Argument(doc="(Optional)  If set to a value, this program will quit early with an exception if this number of UMIs are observed without encountering a transcribed SNP - "
 			+ "that is, a variant from the VCF file that is will be informative during donor assignment.  A value of -1 disables this test.  As some fraction of UMIs may not"
 			+ "contain transcribed SNPs, the value for this should probably be set to a fairly large number, like 10% of the total UMIs in your experiment.  Mostly useful for debugging / or "
-			+ "testing new data sets.")
+			+ "testing new data sets.  Setting this makes the program slower, as it then sorts all reads instead of only the reads that overlap a SNP.")
 	public Integer TRANSCRIBED_SNP_FAIL_FAST_THRESHOLD=-1;
 
-	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is also written on its own thread.  With 1, everything runs on the main thread as before.")
+	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is also written on its own thread.  With 1, everything runs on the main thread as before.  Up to 2 of these threads also read and decode the input BAM.")
 	public int NUM_THREADS = 1;
+
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that read and decode the input BAM, at least 1.  By default this is NUM_THREADS, at most "
+			+ DEFAULT_MAX_BAM_DECODE_THREADS + ".  The VCF is scanned before the BAM records are read, so these threads are not taken from NUM_THREADS.", optional = true)
+	public Integer BAM_DECODE_THREADS;
+
+	// One aligned BAM stops gaining beyond about 2 reader threads.
+	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
 
 	// This isn't fully implemented yet so is disabled.
 	// @Argument(doc = "on a per-genotype basis, use the GQ score to weigh how much we believe the data given genotype.
@@ -901,12 +910,18 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		return cmp;
 	}
 
+	private int getBamDecodeThreads() {
+		if (this.BAM_DECODE_THREADS != null)
+			return this.BAM_DECODE_THREADS;
+		return Math.min(this.NUM_THREADS, DEFAULT_MAX_BAM_DECODE_THREADS);
+	}
+
 	// done before, pretty well tested elsewhere boilerplate.
 	public PeekableIterator<List<SampleGenotypeProbabilities>> prepareIterator(final SNPInfoCollection snpIntervals, List<String> barcodes) {
 		// generate the reader with the desired options so we can enable EAGERLY_DECODE.
 		SamReaderFactory factory = SamReaderFactory.makeDefault().enable(SamReaderFactory.Option.EAGERLY_DECODE);
 		SamHeaderAndIterator headerAndIter =
-				SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT_BAM), false, factory);
+				SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT_BAM), false, factory, getBamDecodeThreads());
 
 		// override the normal gene annotations with new ones before any other operations.
 		// filter out PCR duplicates.
@@ -1231,6 +1246,8 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		if (NUM_THREADS < 1)
 			list.add("NUM_THREADS must be at least 1.");
+		if (BAM_DECODE_THREADS != null && BAM_DECODE_THREADS < 1)
+			list.add("BAM_DECODE_THREADS must be at least 1.");
 
 		if (DNA_MODE) {
 			log.info("IN DNA MODE.  Edit distance for UMI collapse disabled!");
