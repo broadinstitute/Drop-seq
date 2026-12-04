@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Set;
 
 import org.broadinstitute.dropseqrna.barnyard.ParseBarcodeFile;
+import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.BestVariantPerPositionIterator;
 import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.SNPInfoCollection;
 import org.broadinstitute.dropseqrna.utils.ObjectCounter;
 import org.broadinstitute.dropseqrna.utils.TransformingIterator;
@@ -201,6 +202,17 @@ public class SampleAssignmentVCFUtils {
 			PeekableIterator<VariantContext> vcfIterator = getVCFIterator(vcfHeader, recordReader.iterator(), samples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
 			return new SNPInfoCollection(vcfIterator, vcfHeader.getSequenceDictionary(), preserveIntervalNames, vcfWriter, log);
 		}
+	}
+
+	/**
+	 * As {@link #getVCFIterator(VCFHeader, Iterator, List, boolean, int, double, List, Log)}, but returns one record per
+	 * position: the one {@link SNPInfoCollection} selects (see {@link BestVariantPerPositionIterator}).  Use this for a
+	 * pass that must see the same record per position as the SNP intervals built by
+	 * {@link #getSNPInfoCollection}, given the same filter arguments.
+	 */
+	public static PeekableIterator<VariantContext> getBestVariantPerPositionIterator (final VCFHeader vcfHeader, final Iterator<VariantContext> records, final List<String> samples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing,  final List<String> ignoredChromosomes, final Log log) {
+		final PeekableIterator<VariantContext> filtered = getVCFIterator(vcfHeader, records, samples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
+		return new PeekableIterator<>(new BestVariantPerPositionIterator(filtered, vcfHeader.getSequenceDictionary()));
 	}
 
 	/**

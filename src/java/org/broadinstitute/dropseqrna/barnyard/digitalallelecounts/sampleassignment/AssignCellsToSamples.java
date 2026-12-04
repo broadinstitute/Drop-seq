@@ -306,8 +306,9 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		try (
 				final ParallelVCFReader recordReader =
 						new ParallelVCFReader(this.VCF.toPath(), true, this.NUM_THREADS);
+				// One record per position, same selection as the SNP intervals, so both passes use the same record.
 				final PeekableIterator<VariantContext> vcfIterator =
-						SampleAssignmentVCFUtils.getVCFIterator(vcfHeader, recordReader.iterator(), vcfSamples,
+						SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(vcfHeader, recordReader.iterator(), vcfSamples,
 								this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
 								IGNORED_CHROMOSOMES, log)) {
 			while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
