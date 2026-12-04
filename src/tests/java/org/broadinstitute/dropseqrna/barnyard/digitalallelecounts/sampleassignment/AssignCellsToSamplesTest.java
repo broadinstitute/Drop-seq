@@ -99,6 +99,8 @@ public class AssignCellsToSamplesTest {
 		assigner.GQ_THRESHOLD=30;
 		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.ONE_READ_TWO_SNPS_BAM));
 		assigner.VCF = new PicardHtsPath(this.MULTI_SNP_TEST_VCF);
+		// the SNPs in this VCF are hom-ref in every donor; keep them, since the test counts SNPs per read/UMI, not donors.
+		assigner.RETAIN_MONOMORPIC_SNPS=true;
 		assigner.NUM_BARCODES=10; // more than enough
 		assigner.OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
 		int result = assigner.doWork();
@@ -121,6 +123,8 @@ public class AssignCellsToSamplesTest {
 		assigner.GQ_THRESHOLD=30;
 		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.ONE_UMI_TWO_SNPS_BAM));
 		assigner.VCF = new PicardHtsPath(this.MULTI_SNP_TEST_VCF);
+		// the SNPs in this VCF are hom-ref in every donor; keep them, since the test counts SNPs per read/UMI, not donors.
+		assigner.RETAIN_MONOMORPIC_SNPS=true;
 		assigner.NUM_BARCODES=10; // more than enough
 		assigner.OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
 		int result = assigner.doWork();

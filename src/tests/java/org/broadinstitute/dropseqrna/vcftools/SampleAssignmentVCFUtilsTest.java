@@ -23,9 +23,25 @@
  */
 package org.broadinstitute.dropseqrna.vcftools;
 
+import org.testng.Assert;
 import org.testng.annotations.Test;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+
+import htsjdk.samtools.util.Log;
+import htsjdk.samtools.util.PeekableIterator;
+import htsjdk.variant.variantcontext.Allele;
+import htsjdk.variant.variantcontext.Genotype;
+import htsjdk.variant.variantcontext.GenotypeBuilder;
+import htsjdk.variant.variantcontext.VariantContext;
+import htsjdk.variant.variantcontext.VariantContextBuilder;
+import htsjdk.variant.vcf.VCFHeader;
+import htsjdk.variant.vcf.VCFHeaderLine;
 
 public class SampleAssignmentVCFUtilsTest {
     private final File TEST_DATA_DIR = new File("testdata/org/broadinstitute/vcftools");
@@ -41,5 +57,41 @@ public class SampleAssignmentVCFUtilsTest {
     @Test(expectedExceptions = IllegalArgumentException.class)
     public void testSampleNameValidationNegative() {
         SampleAssignmentVCFUtils.validateSampleNamesInVCF(TEST_VCF, BAD_SAMPLES);
+    }
+
+    private static VariantContext site(final int pos, final String... genotypes) {
+        final Allele ref = Allele.create("A", true);
+        final Allele alt = Allele.create("G");
+        final List<Genotype> gts = new ArrayList<>();
+        for (int i = 0; i < genotypes.length; i++) {
+            final List<Allele> alleles = new ArrayList<>();
+            for (final String a : genotypes[i].split("/"))
+                alleles.add(a.equals("0") ? ref : alt);
+            gts.add(new GenotypeBuilder("d" + (i + 1), alleles).GQ(50).make());
+        }
+        return new VariantContextBuilder("test", "1", pos, pos, Arrays.asList(ref, alt)).genotypes(gts).passFilters().make();
+    }
+
+    /** Monomorphic sites are filtered when the requested donors are all the VCF's donors, and when no donors are requested. */
+    @Test
+    public void testMonomorphicFilterRunsForAllDonors() {
+        final VCFHeader header = new VCFHeader(new LinkedHashSet<VCFHeaderLine>(), Arrays.asList("d1", "d2", "d3"));
+        final List<VariantContext> records = Arrays.asList(
+                site(1, "0/0", "0/0", "0/0"),   // all hom-ref
+                site(2, "1/1", "1/1", "1/1"),   // all hom-var
+                site(3, "0/0", "0/1", "1/1"));  // polymorphic
+        for (final List<String> samples : Arrays.asList(Arrays.asList("d1", "d2", "d3"), Collections.<String>emptyList())) {
+            final PeekableIterator<VariantContext> it = SampleAssignmentVCFUtils.getVCFIterator(header, records.iterator(), samples,
+                    false, 0, 0.5, Collections.<String>emptyList(), Log.getInstance(SampleAssignmentVCFUtilsTest.class));
+            Assert.assertTrue(it.hasNext());
+            Assert.assertEquals(it.next().getStart(), 3);
+            Assert.assertFalse(it.hasNext());
+        }
+        // retaining monomorphic sites keeps all three.
+        final PeekableIterator<VariantContext> it = SampleAssignmentVCFUtils.getVCFIterator(header, records.iterator(), Arrays.asList("d1", "d2", "d3"),
+                true, 0, 0.5, Collections.<String>emptyList(), Log.getInstance(SampleAssignmentVCFUtilsTest.class));
+        int n = 0;
+        while (it.hasNext()) { it.next(); n++; }
+        Assert.assertEquals(n, 3);
     }
 }
