@@ -10,13 +10,10 @@ import htsjdk.variant.variantcontext.Allele;
 import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.VariantContext;
 import htsjdk.variant.variantcontext.writer.VariantContextWriter;
-import org.broadinstitute.dropseqrna.utils.GroupingIterator;
 import org.broadinstitute.dropseqrna.utils.StringInterner;
 import org.broadinstitute.dropseqrna.vcftools.SampleAssignmentVCFUtils;
 
 import java.util.*;
-
-import static org.broadinstitute.dropseqrna.vcftools.filters.MinorAlleleFreqVariantContextFilter.calculateMinorAlleleFrequency;
 
 
 /**
@@ -128,15 +125,11 @@ public class SNPInfoCollection {
 		// cache the reference and alternate alleles
 		StringInterner alleleCache = new StringInterner();
 
-		//  Group VariantContext sites by chromosome and position, and select the most representative
-		//  alternate allele of the multi-allelic record to represent the pileup alt allele annotation.
-		GroupingIterator<VariantContext> groupingIterator = new GroupingIterator<>(vcfIterator, new VariantContextPositionComparator(sd));
+		// One representative record per position (the one with the highest minor allele frequency).
+		BestVariantPerPositionIterator bestIterator = new BestVariantPerPositionIterator(vcfIterator, sd);
 
-		while (groupingIterator.hasNext()) {
-			List<VariantContext> listVC = groupingIterator.next();
-			// figure out which VC is the representative one.
-
-			VariantContext site = getBestVC(listVC);
+		while (bestIterator.hasNext()) {
+			VariantContext site = bestIterator.next();
 
 			Interval variant;
 			if (preserveIntervalNames)
@@ -174,45 +167,4 @@ public class SNPInfoCollection {
 		}
 		return (Character.toString(altBase));
 	}
-
-	/**
-	 * Given a list of VariantContext objects that are all at the same genomic position,
-	 * pick a representative one for alt allele capture.
-	 * This would be the one with the highest minor allele frequency in the population.
-	 * @param list
-	 * @return
-	 */
-	private VariantContext getBestVC(List<VariantContext> list) {
-		if (list.size()==1)
-			return list.get(0);
-
-		List<Double> freqList = new ArrayList<>();
-		for (VariantContext vc :  list) {
-			double maf = calculateMinorAlleleFrequency(vc, -1);
-			maf = Math.min(maf, 1-maf);
-			freqList.add(maf);
-		}
-
-		int maxIndex = freqList.indexOf(Collections.max(freqList));
-		return list.get(maxIndex);
-	}
 }
-
-class VariantContextPositionComparator implements Comparator<VariantContext> {
-	private final SAMSequenceDictionary dict;
-	public VariantContextPositionComparator (SAMSequenceDictionary dict) {
-		this.dict=dict;
-	}
-	@Override
-	public int compare(final VariantContext o1, final VariantContext o2) {
-		int seqIdx1 = dict.getSequenceIndex(o1.getContig());
-		int seqIdx2 = dict.getSequenceIndex(o2.getContig());
-		int cmp = seqIdx1 - seqIdx2;
-		if (cmp==0)
-			cmp = o1.getStart() - o2.getStart();
-		if (cmp==0)
-			cmp = o1.getEnd() - o2.getEnd();
-		return cmp;
-	}
-}
-

@@ -692,4 +692,69 @@ public class AssignCellsToSamplesTest {
 		// BasicInputParser enforces the 2-column format itself.
 		Assert.assertThrows(RuntimeException.class, assigner::readAnswerKey);
 	}
+
+	/**
+	 * Two records at the same position: the first has the lower minor allele frequency and alt allele G, the second has the
+	 * higher MAF and alt allele C.  ACTS must use the second, as SNPInfoCollection does, so the results must be identical
+	 * to a VCF that holds only the second record, and VCF_OUTPUT must contain only the second record.
+	 */
+	@Test
+	public void testBestRecordUsedAtDuplicatePosition() throws IOException {
+		final String firstPos = "HUMAN_1\t76227022\t";
+		final List<String> lines = java.nio.file.Files.readAllLines(this.VCF.toPath());
+		final List<String> withDuplicate = new ArrayList<>();
+		final List<String> secondOnly = new ArrayList<>();
+		final String het = "0/1:16,21:37:99:611,0,481";
+		final String duplicate = "HUMAN_1\t76227022\trs1_best\tA\tC\t20088.4\tPASS\t.\tGT:AD:DP:GQ:PL\t" +
+				String.join("\t", Collections.nCopies(5, het));
+		for (final String line : lines) {
+			if (line.startsWith(firstPos)) {
+				withDuplicate.add(line);
+				withDuplicate.add(duplicate);
+				secondOnly.add(duplicate);
+			} else {
+				withDuplicate.add(line);
+				secondOnly.add(line);
+			}
+		}
+		final File dupVcf = File.createTempFile("duplicate_position.", ".vcf");
+		final File singleVcf = File.createTempFile("second_only.", ".vcf");
+		dupVcf.deleteOnExit();
+		singleVcf.deleteOnExit();
+		java.nio.file.Files.write(dupVcf.toPath(), withDuplicate);
+		java.nio.file.Files.write(singleVcf.toPath(), secondOnly);
+		// ACTS requires an index
+		for (final File f : Arrays.asList(dupVcf, singleVcf)) {
+			final File idx = htsjdk.tribble.Tribble.indexFile(f);
+			idx.deleteOnExit();
+			htsjdk.tribble.index.IndexFactory.createLinearIndex(f, new htsjdk.variant.vcf.VCFCodec()).write(idx);
+		}
+
+		final AssignCellsToSamples dup = runWithVcf(dupVcf);
+		final AssignCellsToSamples single = runWithVcf(singleVcf);
+		Assert.assertTrue(TestUtils.testFilesSame(single.OUTPUT, dup.OUTPUT));
+		assertVerboseOutputSame(single.VERBOSE_OUTPUT, dup.VERBOSE_OUTPUT);
+
+		final List<String> outputIds = new ArrayList<>();
+		try (VCFFileReader reader = new VCFFileReader(dup.VCF_OUTPUT, false)) {
+			reader.forEach(v -> outputIds.add(v.getID()));
+		}
+		Assert.assertTrue(outputIds.contains("rs1_best"));
+		Assert.assertFalse(outputIds.contains("rs1"));
+		// and it must differ from running on the first record alone, so the test can tell the records apart.
+		Assert.assertFalse(TestUtils.testFilesSame(runWithVcf(this.VCFC).OUTPUT, dup.OUTPUT));
+	}
+
+	private AssignCellsToSamples runWithVcf(final File vcf) {
+		final AssignCellsToSamples assigner = new AssignCellsToSamples();
+		assigner.GQ_THRESHOLD = 30;
+		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.INPUT_BAM));
+		assigner.VCF = new PicardHtsPath(vcf);
+		assigner.NUM_BARCODES = 10;
+		assigner.OUTPUT = TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
+		assigner.VCF_OUTPUT = TestUtils.getTempReportFile("AssignCellsToSamples.", ".vcf", "idx");
+		assigner.VERBOSE_OUTPUT = TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
+		Assert.assertEquals(assigner.doWork(), 0);
+		return assigner;
+	}
 }
