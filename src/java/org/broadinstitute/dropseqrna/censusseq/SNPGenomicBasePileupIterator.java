@@ -203,7 +203,7 @@ public class SNPGenomicBasePileupIterator implements CloseableIterator<SNPGenomi
 		}
 
 		@Override
-		// TODO: Refactor?  This is now a copy of SNPUMICellReadIteratorWrapper, but without the additional UMI features.
+		// TODO: Refactor?  This is a copy of the original per-read version of SNPUMICellReadIteratorWrapper (since replaced by a per-UMI version), but without the additional UMI features.
 		protected void processRecord(final SAMRecord r) { 
 			List<AlignmentBlock> blocks = r.getAlignmentBlocks();
 

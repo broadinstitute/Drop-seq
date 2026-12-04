@@ -47,6 +47,7 @@ import htsjdk.samtools.util.CloserUtil;
 import htsjdk.samtools.util.Interval;
 import htsjdk.samtools.util.IntervalList;
 import htsjdk.samtools.util.Log;
+import htsjdk.samtools.util.OverlapDetector;
 import htsjdk.samtools.util.ProgressLogger;
 import picard.annotation.LocusFunction;
 
@@ -110,13 +111,25 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
         final MissingTagFilteringIterator filteringIterator2 =
                 new MissingTagFilteringIterator(filteringIterator, geneTag, cellBarcodeTag, molecularBarcodeTag);
 
-		final STARSoloChimericReadFilteringIterator chimericReadFilteringIterator = new STARSoloChimericReadFilteringIterator(filteringIterator2, molecularBarcodeTag);
+        // Filter reads from other cells before sorting, to reduce I/O.  SNPUMICellReadIteratorWrapper would ignore them anyway.
+        Iterator<SAMRecord> preSortIterator = filteringIterator2;
+        if (cellBarcodes != null && !cellBarcodes.isEmpty())
+            preSortIterator = new CellBarcodeFilteringIterator(preSortIterator, cellBarcodeTag, cellBarcodes);
+
+		final STARSoloChimericReadFilteringIterator chimericReadFilteringIterator = new STARSoloChimericReadFilteringIterator(preSortIterator, molecularBarcodeTag);
      	// Filter/assign reads based on functional annotations
      	GeneFunctionIteratorWrapper gfteratorWrapper = new GeneFunctionIteratorWrapper(chimericReadFilteringIterator, geneTag, geneStrandTag, geneFunctionTag, assignReadsToAllGenes, strandStrategy, acceptedLociFunctions, functionStrategy);
+
+     	// Only reads that overlap a SNP can contribute, so only those are sorted.  Not done with fail fast, which counts the UMIs
+     	// that have reads without a SNP.  The detector is shared with SNPUMICellReadIteratorWrapper.
+     	final OverlapDetector<Interval> snpOverlapDetector = SNPUMICellReadIteratorWrapper.createOverlapDetector(snpIntervals);
+     	Iterator<SAMRecord> sortInputIterator = gfteratorWrapper;
+     	if (failFastThreshold == -1)
+     		sortInputIterator = new OverlapFilteringIterator<>(gfteratorWrapper, snpOverlapDetector, true);
      	
      	/**
      	 * In this section, data is sorted into the standard cell / gene / umi order and grouped so that all reads for a single UMI can be evaluated at once.
-     	 * After evaluation by SNPUMICellReadIteratorWrapper2, the groups of reads (List<SAMRECORD>) are flattened back to an iterator of SAMRecords,
+     	 * After evaluation by SNPUMICellReadIteratorWrapper, the groups of reads (List<SAMRECORD>) are flattened back to an iterator of SAMRecords,
      	 * which is then pushed into the next sorting collection.
      	 * 
      	 * An alternative to this process would be to gather all reads that are within a 10kb window, and adjudicate which reads should be tagged with SNPs such 
@@ -133,11 +146,11 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
                 new StringTagComparator(molecularBarcodeTag));
      	
      	final CloseableIterator<SAMRecord> sortingIterator1 =
-                SamRecordSortingIteratorFactory.create(headerAndIter.header, gfteratorWrapper, cellGeneMolBcComparator, logger);
+                SamRecordSortingIteratorFactory.create(headerAndIter.header, sortInputIterator, cellGeneMolBcComparator, logger);
      	
      	GroupingIterator<SAMRecord> cellGeneMolBCGroupingIter= new GroupingIterator<>(sortingIterator1, cellGeneMolBcComparator);
      	// retaining the reference to this to modify the fail fast threshold.
-     	SNPUMICellReadIteratorWrapper2 snpumiCellReadIterator = new SNPUMICellReadIteratorWrapper2(cellGeneMolBCGroupingIter, snpIntervals, cellBarcodeTag, cellBarcodes, geneTag, snpTag, readMQ, meanGenotypeQuality);
+     	SNPUMICellReadIteratorWrapper snpumiCellReadIterator = new SNPUMICellReadIteratorWrapper(cellGeneMolBCGroupingIter, snpOverlapDetector, cellBarcodeTag, cellBarcodes, geneTag, snpTag, readMQ, meanGenotypeQuality);
      	snpumiCellReadIterator.setFailFastThreshold(failFastThreshold);
      	
      	Iterator<SAMRecord> flattenedIterator = StreamSupport.stream(snpumiCellReadIterator.spliterator(), false).flatMap(x->x.stream()).iterator();     	          	
@@ -146,8 +159,6 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
      	 * Return to the usual sorting by SNP/etc to generate pileups.
      	 */
      	     	
-        // If you comment out the block above and change the sorting iterator below to use this iter, you can swap back to the "old" code.
-     	// SNPUMICellReadIteratorWrapper snpumiCellReadIterator = new SNPUMICellReadIteratorWrapper(gfteratorWrapper, snpIntervals, cellBarcodeTag, cellBarcodes, geneTag, snpTag, readMQ, meanGenotypeQuality);
      	
         // create comparators in the order the data should be sorted
         SAMSequenceDictionary sd = snpIntervals.getHeader().getSequenceDictionary();
