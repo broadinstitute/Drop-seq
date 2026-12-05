@@ -73,6 +73,24 @@ public class AnnotationUtilsTest {
 
 	}
 
+	/** getFunctionalDataForIntervals on a read's alignment-block intervals must equal getFunctionalDataForRead. */
+	@Test
+	public void testGetFunctionalDataForIntervalsMatchesRead() {
+		AnnotationUtils u = AnnotationUtils.getInstance();
+		OverlapDetector<Gene> geneOverlapDetector = getGeneOverlapDetector(BAM, GTF);
+		for (String name: Arrays.asList("000000000-AMY9M:1:2104:20987:12124", "000000000-AMY9M:1:1114:17300:12082",
+				"000000000-AMY9M:1:2109:19958:23569", "000000000-AMY9M:1:2104:15433:7166")) {
+			SAMRecord rec = getReadByName(name, BAM);
+			java.util.List<Interval> intervals = new java.util.ArrayList<>();
+			for (htsjdk.samtools.AlignmentBlock b: rec.getAlignmentBlocks())
+				intervals.add(new Interval(rec.getReferenceName(), b.getReferenceStart(), b.getReferenceStart() + b.getLength() - 1));
+			for (double pct: new double[] {PCT_REQUIRED_OVERLAP_DROPSEQ, PCT_REQUIRED_OVERLAP_STARSOLO}) {
+				Assert.assertEquals(u.getFunctionalDataForIntervals(intervals, geneOverlapDetector, pct),
+						u.getFunctionalDataForRead(rec, geneOverlapDetector, pct));
+			}
+		}
+	}
+
 	/**
 	 * Test functional annotations where >50% of the read must match the locus function.
 	 */

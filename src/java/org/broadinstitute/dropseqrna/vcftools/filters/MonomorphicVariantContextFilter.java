@@ -27,11 +27,11 @@ import htsjdk.samtools.util.Log;
 import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.VariantContext;
 import org.broadinstitute.dropseqrna.utils.FilteredIterator;
-import org.broadinstitute.dropseqrna.utils.ObjectCounter;
-import org.broadinstitute.dropseqrna.utils.readiterators.PCRDuplicateFilteringIterator;
 
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Filters VariantContext that are monomorphic. If all samples for the given
@@ -46,26 +46,46 @@ public class MonomorphicVariantContextFilter extends FilteredIterator <VariantCo
 	private static final Log log = Log.getInstance(MonomorphicVariantContextFilter.class);
 	
 	final List<String> vcfSamples;
+	private final Set<String> vcfSampleSet;
+	// Do the records hold exactly vcfSamples?  Decided from the first record; if so the genotypes are scanned directly, without a lookup by sample name.
+	private Boolean recordsHoldExactlyVcfSamples = null;
+
 	public MonomorphicVariantContextFilter(final Iterator<VariantContext> underlyingIterator, final List<String> vcfSamples) {
 		super(underlyingIterator);
 		this.vcfSamples=vcfSamples;
+		this.vcfSampleSet=new HashSet<>(vcfSamples);
 	}
 
+	/**
+	 * Reject the record if every called genotype of the samples is hom-ref, or every one is hom-var.  A record with no
+	 * hom-ref, hom-var or het genotype is also rejected.  Stops at the first het genotype, or once both a hom-ref and a
+	 * hom-var genotype have been seen, since the record then can not be rejected.
+	 */
 	@Override
 	public boolean filterOut(final VariantContext rec) {
-		ObjectCounter<Integer> c = new ObjectCounter<>();
-		for (String s: vcfSamples) {
-			Genotype g = rec.getGenotype(s);
-			if (g!=null) {
-				if (g.isHomRef()) c.increment(0);
-				if (g.isHomVar()) c.increment(2);
-				if (g.isHet()) c.increment(1);
+		if (recordsHoldExactlyVcfSamples==null)
+			recordsHoldExactlyVcfSamples = rec.getSampleNames().equals(vcfSampleSet);
+
+		boolean sawHomRef=false;
+		boolean sawHomVar=false;
+		if (recordsHoldExactlyVcfSamples && rec.getNSamples()==vcfSampleSet.size()) {
+			for (final Genotype g: rec.getGenotypes()) {
+				if (g.isHet()) return false;
+				if (g.isHomRef()) sawHomRef=true;
+				else if (g.isHomVar()) sawHomVar=true;
+				if (sawHomRef && sawHomVar) return false;
+			}
+		} else {
+			for (final String s: vcfSamples) {
+				final Genotype g = rec.getGenotype(s);
+				if (g==null) continue;
+				if (g.isHet()) return false;
+				if (g.isHomRef()) sawHomRef=true;
+				else if (g.isHomVar()) sawHomVar=true;
+				if (sawHomRef && sawHomVar) return false;
 			}
 		}
-		// filter when the total number of observed alleles are all homozygous.
-		int total = c.getTotalCount();
-		boolean filter = c.getCountForKey(0)==total || c.getCountForKey(2)==total;
-		return (filter);
+		return true;
 	}
 
 	@Override

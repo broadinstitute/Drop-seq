@@ -84,18 +84,31 @@ public class SampleAssignmentVCFUtils {
 	public static PeekableIterator<VariantContext> getVCFIterator (final VCFHeader vcfHeader, final Iterator<VariantContext> records, final List<String> samples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing,  final List<String> ignoredChromosomes, final Log log) {
 		Iterator<VariantContext> filteredIter=records;
 		List<String> finalSamples = samples;
+		// the donors the monomorphic filter looks at: the requested donors, or every donor in the VCF if none were requested.
+		List<String> monomorphicSamples = vcfHeader.getSampleNamesInOrder();
 		if (samples.size()>0) {
 			finalSamples = validateSampleNamesInVCF(vcfHeader, samples, log);
+			monomorphicSamples = finalSamples;
 			if (sampleListMatchesVcf(vcfHeader, finalSamples)) finalSamples=Collections.EMPTY_LIST;
 		}
 		
 		// filter by samples if requested AND if the samples are not the default VCF samples.  Otherwise make samples an empty list.
+		// The monomorphic filter still runs over all the donors in that case.
 		
-		final PeekableIterator<VariantContext> vcfIterator = filterVCFIterator(filteredIter, finalSamples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
+		final PeekableIterator<VariantContext> vcfIterator = filterVCFIterator(filteredIter, finalSamples, monomorphicSamples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
 		return vcfIterator;
 	}
 
 	public static PeekableIterator<VariantContext> filterVCFIterator (final Iterator<VariantContext> iter, final List<String> samples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing,  final List<String> ignoredChromosomes, final Log log) {
+		return filterVCFIterator(iter, samples, samples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
+	}
+
+	/**
+	 * @param samples the donors to subset the records to.  Empty to keep all donors.
+	 * @param monomorphicSamples the donors the monomorphic filter looks at.  This is separate from samples because when the requested donors are all the VCF's donors,
+	 * samples is empty (no subsetting is needed) but the monomorphic filter must still run.
+	 */
+	public static PeekableIterator<VariantContext> filterVCFIterator (final Iterator<VariantContext> iter, final List<String> samples, final List<String> monomorphicSamples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing,  final List<String> ignoredChromosomes, final Log log) {
 		Iterator<VariantContext> filteredIter=iter;
 		if (log!=null)
 			filteredIter = new VariantContextProgressLoggerIterator(filteredIter, new ProgressLogger(log));
@@ -113,8 +126,8 @@ public class SampleAssignmentVCFUtils {
 
 		// When filtering out monomorphic sites, you must be looking at multiple samples to have some allele frequency to
 		// properly run the calculation.  If you only have a single donor, all sites appear monomorphic.
-		if (!retainMonomorphicSNPs && samples.size()>1) {
-			filteredIter = new MonomorphicVariantContextFilter(filteredIter, samples);
+		if (!retainMonomorphicSNPs && monomorphicSamples.size()>1) {
+			filteredIter = new MonomorphicVariantContextFilter(filteredIter, monomorphicSamples);
 		}
 		// filter on the variant #alleles, quality, etc.
 		filteredIter = new SimpleDiploidVariantContextFilter(filteredIter, true, true, 2);
@@ -381,12 +394,21 @@ public class SampleAssignmentVCFUtils {
 	 * @return
 	 */
 	public static List <String> getVCFSamples (final VCFFileReader vcfReader, final File vcfSampleFile) {
+		return getVCFSamples(vcfReader.getFileHeader(), vcfSampleFile);
+	}
+
+	/**
+	 * As {@link #getVCFSamples(VCFFileReader, File)}, using the VCF header.  Only the header is needed.
+	 * @param vcfHeader
+	 * @return
+	 */
+	public static List <String> getVCFSamples (final VCFHeader vcfHeader, final File vcfSampleFile) {
 		List<String> samples;
 		if (vcfSampleFile!=null) {
 			IOUtil.assertFileIsReadable(vcfSampleFile);
 			samples=ParseBarcodeFile.readCellBarcodeFile(vcfSampleFile);
 		} else
-			samples=vcfReader.getFileHeader().getSampleNamesInOrder();
+			samples=vcfHeader.getSampleNamesInOrder();
 		
 		// test for duplicate sample IDs.
 		ObjectCounter<String> o = new ObjectCounter<>();		

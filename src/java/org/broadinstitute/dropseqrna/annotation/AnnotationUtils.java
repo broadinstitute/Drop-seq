@@ -90,19 +90,31 @@ public class AnnotationUtils {
 	 */
 	public Map<Gene, List<LocusFunction>> getFunctionalDataForRead (final SAMRecord rec, final OverlapDetector<Gene> geneOverlapDetector, double pcrRequiredOverlap) {
 		List<AlignmentBlock> alignmentBlocks = rec.getAlignmentBlocks();
+		List<Interval> intervals = new ArrayList<>(alignmentBlocks.size());
+		for (AlignmentBlock block: alignmentBlocks)
+			intervals.add(getInterval(rec.getReferenceName(), block));
+		return getFunctionalDataForIntervals(intervals, geneOverlapDetector, pcrRequiredOverlap);
+	}
 
-		List<Map<Gene, int[]>> map = new ArrayList<>(alignmentBlocks.size());
-		// the effective read length is the sum of the alignment block lengths.
+	/**
+	 * Get the genes and locus functions for a set of intervals (for a read, its alignment blocks), applying the same
+	 * rules as {@link #getFunctionalDataForRead}: only genes common to all intervals are retained, and the
+	 * pctRequiredOverlap threshold is applied against the total length of the intervals.
+	 *
+	 * @param intervals The intervals to interrogate.
+	 * @param geneOverlapDetector The gene models to test
+	 * @param pcrRequiredOverlap See {@link #getFunctionalDataForRead}.
+	 */
+	public Map<Gene, List<LocusFunction>> getFunctionalDataForIntervals (final List<Interval> intervals, final OverlapDetector<Gene> geneOverlapDetector, double pcrRequiredOverlap) {
+		List<Map<Gene, int[]>> map = new ArrayList<>(intervals.size());
+		// the effective length is the sum of the interval lengths.
 		int readLength=0;
-		// gather the locus functions for each alignment block.
-		for (AlignmentBlock block: alignmentBlocks) {
-			readLength+=block.getLength();
-			Interval interval = getInterval(rec.getReferenceName(), block);
+		for (Interval interval: intervals) {
+			readLength+=interval.length();
 			map.add(getFunctionalDataForInterval(interval, geneOverlapDetector));
 		}
-		// simplify genes by only using genes that are common to all alignment blocks that pass the required number of bases of total overlap
-		Map<Gene, List<LocusFunction>> result = simplifyFunctionalDataAcrossAlignmentBlocks(map, readLength, pcrRequiredOverlap);
-		return result;
+		// simplify genes by only using genes that are common to all intervals that pass the required number of bases of total overlap
+		return simplifyFunctionalDataAcrossAlignmentBlocks(map, readLength, pcrRequiredOverlap);
 	}
 
 	private static final LocusFunction[] LOCUS_FUNCTIONS = LocusFunction.values();
