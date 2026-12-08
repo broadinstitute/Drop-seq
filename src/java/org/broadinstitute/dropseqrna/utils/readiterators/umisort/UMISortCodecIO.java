@@ -35,10 +35,10 @@ import java.nio.charset.StandardCharsets;
  * Length-prefixed UTF-8 string and varint helpers shared by the UMI sorting codecs.
  * Unlike DataOutputStream.writeUTF there is no 64K limit.
  */
-final class UMISortCodecIO {
+public final class UMISortCodecIO {
     private UMISortCodecIO() {}
 
-    static void writeVarInt(final DataOutputStream out, int value) throws IOException {
+    public static void writeVarInt(final DataOutputStream out, int value) throws IOException {
         while ((value & ~0x7F) != 0) {
             out.writeByte((value & 0x7F) | 0x80);
             value >>>= 7;
@@ -47,7 +47,7 @@ final class UMISortCodecIO {
     }
 
     /** @return the value, or -1 if the stream is at EOF before the first byte. Values must be non-negative. */
-    static int readVarInt(final DataInputStream in) throws IOException {
+    public static int readVarInt(final DataInputStream in) throws IOException {
         int b = in.read();
         if (b == -1) {
             return -1;
@@ -65,13 +65,13 @@ final class UMISortCodecIO {
         return value | (b << shift);
     }
 
-    static void writeString(final DataOutputStream out, final String s) throws IOException {
+    public static void writeString(final DataOutputStream out, final String s) throws IOException {
         final byte[] bytes = s.getBytes(StandardCharsets.UTF_8);
         writeVarInt(out, bytes.length);
         out.write(bytes);
     }
 
-    static String readString(final DataInputStream in) throws IOException {
+    public static String readString(final DataInputStream in) throws IOException {
         final int length = readVarInt(in);
         if (length < 0) {
             throw new EOFException("Truncated string");
@@ -81,7 +81,7 @@ final class UMISortCodecIO {
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
-    static RuntimeIOException wrap(final IOException e) {
+    public static RuntimeIOException wrap(final IOException e) {
         return new RuntimeIOException(e);
     }
 }

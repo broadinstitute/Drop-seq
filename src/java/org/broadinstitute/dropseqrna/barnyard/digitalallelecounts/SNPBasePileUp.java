@@ -142,6 +142,17 @@ public abstract class SNPBasePileUp implements Locatable,SNPIntervalRecordI {
 	 * @return A length 2 byte array containing the base and quality.  Empty if the read does not overlap the interval.
 	 */
 	public byte [] getBaseAndQualityOverlappingInterval (final SAMRecord r) {
+		return getBaseAndQualityOverlappingPosition(r, this.getStart());
+	}
+
+	/**
+	 * The base and quality of a read at a reference position, using the read's alignment blocks (so a position inside
+	 * an intron or deletion has no base).  This is the one implementation used by the pileups and by the compact sort path.
+	 * @param r The read
+	 * @param position The 1-based reference position, for a SNP interval its start
+	 * @return A length 2 byte array containing the base and quality.  Empty if the read has no aligned base at the position.
+	 */
+	public static byte [] getBaseAndQualityOverlappingPosition (final SAMRecord r, final int position) {
 		byte [] result = new byte [2];
 
 		List<CigarElement> elements = r.getCigar().getCigarElements();
@@ -157,7 +168,7 @@ public abstract class SNPBasePileUp implements Locatable,SNPIntervalRecordI {
 				// get the next alignment block
 				AlignmentBlock b = blocks.next();
 				int refStart = b.getReferenceStart();
-				int snpLocalPos=this.getStart() - refStart +1;
+				int snpLocalPos=position - refStart +1;
 				int blockLength=b.getLength();
 
 				// is the local position inside this alignment block?

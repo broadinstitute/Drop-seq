@@ -90,6 +90,17 @@ public class SummarizeUMIBaseQualitiesTest {
 
 
 
+	/**
+	 * A tie on base counts goes to the higher quality base; a tie on quality too goes to the lowest base, whatever the read order.
+	 */
+	@Test
+	public void testTieIsOrderIndependent () {
+		Assert.assertEquals(new SummarizeUMIBaseQualities(getBases(new char[] {'G', 'A'}), new byte[] {32, 32}).getMostCommonBase().byteValue(), (byte) 'A');
+		Assert.assertEquals(new SummarizeUMIBaseQualities(getBases(new char[] {'A', 'G'}), new byte[] {32, 32}).getMostCommonBase().byteValue(), (byte) 'A');
+		Assert.assertEquals(new SummarizeUMIBaseQualities(getBases(new char[] {'T', 'G', 'C'}), new byte[] {20, 37, 37}).getMostCommonBase().byteValue(), (byte) 'C');
+		Assert.assertEquals(new SummarizeUMIBaseQualities(getBases(new char[] {'A', 'G'}), new byte[] {13, 32}).getMostCommonBase().byteValue(), (byte) 'G');
+	}
+
 	private byte [] getBases (final char [] bases) {
 		byte [] result = new byte [bases.length];
 		StringUtil.charsToBytes(bases, 0, bases.length, result, 0);

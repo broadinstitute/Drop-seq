@@ -27,7 +27,6 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.IntStream;
 
 import org.apache.commons.math3.stat.descriptive.moment.Mean;
 import org.broadinstitute.dropseqrna.utils.ObjectCounter;
@@ -65,6 +64,8 @@ public class SummarizeUMIBaseQualities {
 	 * Only looks at bases that occur, not at their quality.
 	 * EXCEPTION - if there are exactly 2 observations and they disagree, 
 	 * then the most common base is the one with the higher quality.
+	 * If the tied bases also share the highest quality, the lowest base value wins (A before C before G before T), so the
+	 * result does not depend on the order of the bases.
 	 * @return
 	 */
 	public Byte getMostCommonBase() {
@@ -75,12 +76,17 @@ public class SummarizeUMIBaseQualities {
 		for (Byte b : this.bases)
 			r.increment(b);
 		
-		// this is a rare tie situation.  Select the highest quality base.
-		if (getBasesTied(r)) {			
-		    int maxIndex= IntStream.range(0, qualities.size())
-		            .reduce((i, j) -> qualities.get(i) > qualities.get(j) ? i : j)
-		            .getAsInt();
-		    this.mostCommonBase=this.bases.get(maxIndex);		
+		// this is a rare tie situation.  Select the highest quality base; if several bases share the highest quality,
+		// select the lowest base value, so the answer does not depend on the order of the reads.
+		if (getBasesTied(r)) {
+			int best = 0;
+			for (int i = 1; i < this.bases.size(); i++) {
+				int q = this.qualities.get(i);
+				int bestQ = this.qualities.get(best);
+				if (q > bestQ || (q == bestQ && this.bases.get(i) < this.bases.get(best)))
+					best = i;
+			}
+		    this.mostCommonBase=this.bases.get(best);
 		}  else {
 			this.mostCommonBase=r.getMode();	
 		}

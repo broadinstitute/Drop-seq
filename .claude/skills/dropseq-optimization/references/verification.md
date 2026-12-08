@@ -33,3 +33,10 @@ Results: `dropseq/build/test-results/test/TEST-*.xml` (`tests= skipped= failures
 - After a squash merge, local master may hold your earlier commit that is now inside the squash: check the file content matches `origin/master`, then reset local master to it before branching; delete the squashed branch with `-D`.
 - Text/`.gz`: `cmp <(gzip -dc a.gz) <(gzip -dc b.gz) && echo IDENTICAL`, or `gzip -dc f | md5` on each in parallel. Use `gzip -dc`, not `zcat`, on macOS. Exclude `#` command/header lines (`grep -v '^#'`).
 - BAM: `samtools view` records identical, header minus `@PG`, metrics/manifest minus `#` lines. At full size do NOT `cmp` two `samtools view` pipes (far too slow): run `samtools view -@3 f | md5` on each BAM in parallel and compare.
+- Profile the whole tool before attributing time. Slicing only the BAM (not the VCF) made the VCF look like 67% of runtime; slice every large input or run the full size once.
+- JFR runs perturb time: report final before/after timings from separate clean runs (no JFR), and say which "before" numbers come from the user's runs.
+- Reference outputs from another host (cloud VM, Docker) can differ in the last printed digit of floating-point values. Compare against an output produced on this machine first (byte `cmp` of `.vcf.gz` and `.tbi`, which is fast); explain any remaining diffs as summation order only after checking the other columns are unchanged.
+- A hidden `BAM_DECODE_THREADS`-style arg defaulting to `min(NUM_THREADS, 2)` is the convention for tools that only need the BAM reader threaded (one aligned file gains up to ~2 threads).
+- Tests: if a test directory's XML is stale, rerun with a fresh results directory; test-name patterns that report fewer tests than expected usually mean stale XML.
+- Offline gradle fails after adding a dependency: rebuild online once.
+- Default branch of the public repo is `master`, not `main`.

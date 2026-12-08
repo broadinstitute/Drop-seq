@@ -31,6 +31,7 @@ import htsjdk.tribble.readers.LineIteratorImpl;
 import htsjdk.tribble.readers.PositionalBufferedStream;
 import htsjdk.tribble.readers.SynchronousLineReader;
 import htsjdk.variant.bcf2.BCF2Codec;
+import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.GenotypesContext;
 import htsjdk.variant.variantcontext.LazyGenotypesContext;
 import htsjdk.variant.variantcontext.VariantContext;
@@ -94,8 +95,9 @@ import java.util.function.IntConsumer;
  * <p>Supported files: VCF (plain or gzipped) and uncompressed BCF (named {@code *.bcf}).
  * BGZF-compressed BCF is not supported until htsjdk 6.
  *
- * <p>With more than one thread, each record's genotypes are fully decoded before it is returned.  htsjdk normally
- * decodes genotypes lazily, but that isn't safe across threads.
+ * <p>With more than one thread, each record's genotypes are fully decoded before it is returned, and the variant type
+ * and each genotype's type (hom ref, het, hom var, no call) are computed too.  htsjdk normally decodes genotypes lazily,
+ * but that isn't safe across threads, and doing the rest on the decoding threads keeps it off the caller's thread.
  *
  * <p>More threads help only while decoding is the slowest step.  Text VCFs, which are slow to decode, benefit
  * the most.  BCF decodes much faster, so the caller's own work on each record soon becomes the limit.
@@ -258,7 +260,9 @@ public class ParallelVCFReader implements Closeable, Iterable<VariantContext> {
 	private void submit(final Callable<List<VariantContext>> task, final int batchIndex) throws InterruptedException {
 		put(workers.submit(() -> {
 			if (beforeBatchDecode != null) beforeBatchDecode.accept(batchIndex);
-			return task.call();
+			final List<VariantContext> batch = task.call();
+			batch.forEach(ParallelVCFReader::cacheTypes);
+			return batch;
 		}));
 	}
 
@@ -273,6 +277,17 @@ public class ParallelVCFReader implements Closeable, Iterable<VariantContext> {
 		final GenotypesContext gc = vc.getGenotypes();
 		if (gc instanceof LazyGenotypesContext lazy) lazy.decode();
 		return vc;
+	}
+
+	/**
+	 * Computes, on the worker thread, the variant type of the record and the type (hom ref, het, hom var, no call)
+	 * of every genotype.  htsjdk caches both on first use, so the caller's thread then finds them ready instead of
+	 * computing them itself, which for a call rate or monomorphic filter over hundreds of donors is a large share
+	 * of the caller's time.
+	 */
+	private static void cacheTypes(final VariantContext vc) {
+		vc.getType();
+		for (final Genotype g : vc.getGenotypes()) g.getType();
 	}
 
 	/**

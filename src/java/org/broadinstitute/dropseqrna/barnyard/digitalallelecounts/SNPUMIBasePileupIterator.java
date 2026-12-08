@@ -28,10 +28,12 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.StreamSupport;
 
 import org.broadinstitute.dropseqrna.annotation.functionaldata.FunctionalDataProcessorStrategy;
+import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.compactsort.CompactSnpUmiPileupIterator;
 import org.broadinstitute.dropseqrna.utils.GroupingIterator;
 import org.broadinstitute.dropseqrna.utils.IntervalTagComparator;
 import org.broadinstitute.dropseqrna.utils.MultiComparator;
@@ -54,7 +56,11 @@ import picard.annotation.LocusFunction;
 
 public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePileup>{
     private static final Log LOG = Log.getInstance(SNPUMIBasePileupIterator.class);
-	private final GroupingIterator<SAMRecord> atoi;
+	/** Builds the pileups.  Reading and sorting is deferred until the first pileup is asked for, so a read sink can be added first. */
+	private Supplier<Iterator<SNPUMIBasePileup>> pileupBuilder;
+	private Iterator<SNPUMIBasePileup> pileups;
+	/** For tests: the compact sorts must give the same pileups as sorting full reads. */
+	static boolean useCompactSort = true;
 	private final String geneTag;
 	private final String cellBarcodeTag;
 	private final String molecularBarcodeTag;
@@ -140,6 +146,24 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
      	 */
      	
      	
+		final Iterator<SAMRecord> compactInput = sortInputIterator;
+		final SAMSequenceDictionary dictionary = snpIntervals.getHeader().getSequenceDictionary();
+		if (useCompactSort) {
+			this.pileupBuilder = () -> new CompactSnpUmiPileupIterator(compactInput, snpOverlapDetector, dictionary, cellBarcodeTag,
+					geneTag, molecularBarcodeTag, functionTag, cellBarcodes, meanGenotypeQuality, order, failFastThreshold, this.sink,
+					CompactSnpUmiPileupIterator.MAX_RECORDS_IN_RAM);
+		} else {
+			this.pileupBuilder = () -> buildFromFullReads(headerAndIter, compactInput, snpOverlapDetector, cellBarcodes,
+					meanGenotypeQuality, order, failFastThreshold, readMQ, logger);
+		}
+	}
+
+	/**
+	 * Sorts full reads, tags them with their SNP, sorts again, and makes pileups from them.  This was the only way before the compact sorts.
+	 */
+	private Iterator<SNPUMIBasePileup> buildFromFullReads(final SamHeaderAndIterator headerAndIter, final Iterator<SAMRecord> sortInputIterator,
+			final OverlapDetector<Interval> snpOverlapDetector, final List<String> cellBarcodes, final Map<Interval, Double> meanGenotypeQuality,
+			final SortOrder order, final int failFastThreshold, final int readMQ, final ProgressLogger logger) {
      	MultiComparator<SAMRecord> cellGeneMolBcComparator=new MultiComparator<>(
      			new StringTagComparator(cellBarcodeTag),
                 new StringTagComparator(geneTag),
@@ -191,9 +215,25 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 		final CloseableIterator<SAMRecord> sortingIterator =
 		                SamRecordSortingIteratorFactory.create(headerAndIter.header, flattenedIterator, multiComparator, logger);
 
-		this.atoi = new GroupingIterator<>(sortingIterator, multiComparator);
+		final GroupingIterator<SAMRecord> atoi = new GroupingIterator<>(sortingIterator, multiComparator);
+		return new CloseableIterator<SNPUMIBasePileup>() {
+			@Override
+			public void close() {
+				CloserUtil.close(atoi);
+			}
+
+			@Override
+			public boolean hasNext() {
+				return atoi.hasNext();
+			}
+
+			@Override
+			public SNPUMIBasePileup next() {
+				return pileupFromReads(atoi.next());
+			}
+		};
 	}
-	
+
 	public SNPUMIBasePileupIterator (final SamHeaderAndIterator headerAndIter, final IntervalList snpIntervals, final String geneTag, final String geneStrandTag, final String geneFunctionTag,
 			 final Collection <LocusFunction> acceptedLociFunctions, final StrandStrategy strandStrategy, FunctionalDataProcessorStrategy functionStrategy,
 									 final String cellBarcodeTag,
@@ -206,7 +246,14 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 	
 	
 	
+	/**
+	 * Reads that have a molecular barcode and overlap a SNP interval are written to the sink.  This must be called before
+	 * the first pileup is requested, because reading starts then.
+	 * @throws IllegalStateException if the pileups have already started to be read.
+	 */
 	public void addReadSink (SamWriterSink sink) {
+		if (this.pileups != null)
+			throw new IllegalStateException("A read sink can't be added after pileups have been requested.");
 		this.sink=sink;
 	}
 	
@@ -219,13 +266,23 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 	public SortOrder getSortOrder() {
 		return this.sortOrder;
 	}
+
+	private Iterator<SNPUMIBasePileup> pileups () {
+		if (this.pileups == null) {
+			this.pileups = this.pileupBuilder.get();
+			this.pileupBuilder = null;
+		}
+		return this.pileups;
+	}
 	
 	@Override
 	public SNPUMIBasePileup next() {
-		if (!this.atoi.hasNext())
+		if (!pileups().hasNext())
 			return null;
+		return pileups().next();
+	}
 
-		Collection<SAMRecord> records = this.atoi.next();
+	private SNPUMIBasePileup pileupFromReads (final Collection<SAMRecord> records) {
 		// the first read and all other reads share the same tags, so can extract these properties out of the first read.
 		SAMRecord firstRead = records.iterator().next();
 
@@ -271,18 +328,18 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 		
 	@Override
 	public void remove() {
-		this.atoi.remove();
+		throw new UnsupportedOperationException();
 	}
 
 	@Override
 	public void close() {
 		this.closeSink();
-        CloserUtil.close(this.atoi);
+        CloserUtil.close(this.pileups);
 	}
 
 	@Override
 	public boolean hasNext() {
-		return this.atoi.hasNext();
+		return pileups().hasNext();
 	}
 
 
