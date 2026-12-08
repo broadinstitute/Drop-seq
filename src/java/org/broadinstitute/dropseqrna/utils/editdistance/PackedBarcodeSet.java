@@ -24,14 +24,14 @@
 package org.broadinstitute.dropseqrna.utils.editdistance;
 
 import org.broadinstitute.dropseqrna.utils.BaseRange;
+import org.broadinstitute.dropseqrna.utils.PackedBarcodeMap;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 
 /**
- * A set of equal-length ACGT-only barcodes, stored as 2-bit-packed longs in an open-addressing table, so that a barcode
+ * A set of equal-length ACGT-only barcodes, stored as 2-bit-packed longs in a {@link PackedBarcodeMap}, so that a barcode
  * can be looked up straight from read bases, and its edit-distance-1 neighbors can be looked up, without creating any
  * Strings.  Each lookup returns the String that was passed to {@link #build}, which is typically interned by the caller.
  * <p>
@@ -41,18 +41,10 @@ import java.util.List;
  */
 public class PackedBarcodeSet {
     /** Returned by {@link #packRead} when the barcode cannot be packed. */
-    public static final long NOT_PACKABLE = -1;
-    /** 2 bits per base in a long, leaving the top bit free so packed values are never negative. */
-    static final int MAX_LENGTH = 31;
+    public static final long NOT_PACKABLE = PackedBarcodeMap.NOT_PACKABLE;
 
-    private static final byte[] BASE_CODE = new byte[256];
-    static {
-        Arrays.fill(BASE_CODE, (byte) -1);
-        BASE_CODE['A'] = 0;
-        BASE_CODE['C'] = 1;
-        BASE_CODE['G'] = 2;
-        BASE_CODE['T'] = 3;
-    }
+    /** 2 bits per base in a long, leaving the top bit free so packed values are never negative. */
+    static final int MAX_LENGTH = PackedBarcodeMap.MAX_LENGTH;
 
     /**
      * For each base code, the codes of the three other bases, in the same order as the {@code gct, agt, act, acg}
@@ -69,19 +61,11 @@ public class PackedBarcodeSet {
     };
 
     private final int barcodeLength;
-    // packed barcode + 1, so that 0 can mean "empty slot"
-    private final long[] keys;
-    private final String[] values;
-    private final int mask;
-    private final int hashShift;
+    private final PackedBarcodeMap<String> map;
 
-    private PackedBarcodeSet(final int barcodeLength, final int capacityBits) {
+    private PackedBarcodeSet(final int barcodeLength, final int numBarcodes) {
         this.barcodeLength = barcodeLength;
-        final int capacity = 1 << capacityBits;
-        this.keys = new long[capacity];
-        this.values = new String[capacity];
-        this.mask = capacity - 1;
-        this.hashShift = 64 - capacityBits;
+        this.map = new PackedBarcodeMap<>(numBarcodes);
     }
 
     /**
@@ -94,26 +78,16 @@ public class PackedBarcodeSet {
         if (barcodeLength < 1 || barcodeLength > MAX_LENGTH) {
             return null;
         }
-        int capacityBits = 4;
-        // keep the load factor at or below 0.5
-        while ((1L << capacityBits) < 2L * barcodes.size()) {
-            ++capacityBits;
-        }
-        final PackedBarcodeSet ret = new PackedBarcodeSet(barcodeLength, capacityBits);
+        final PackedBarcodeSet ret = new PackedBarcodeSet(barcodeLength, barcodes.size());
         for (final String barcode : barcodes) {
             if (barcode.length() != barcodeLength) {
                 return null;
             }
-            long packed = 0;
-            for (int i = 0; i < barcodeLength; ++i) {
-                final char c = barcode.charAt(i);
-                final int code = c < BASE_CODE.length ? BASE_CODE[c] : -1;
-                if (code < 0) {
-                    return null;
-                }
-                packed = (packed << 2) | code;
+            final long packed = PackedBarcodeMap.pack(barcode);
+            if (packed == NOT_PACKABLE) {
+                return null;
             }
-            ret.put(packed, barcode);
+            ret.map.put(packed, barcodeLength, barcode);
         }
         return ret;
     }
@@ -131,7 +105,7 @@ public class PackedBarcodeSet {
                 return NOT_PACKABLE;
             }
             for (int i = range.getStart() - 1; i < range.getEnd(); ++i) {
-                final int code = BASE_CODE[bases[i] & 0xff];
+                final int code = PackedBarcodeMap.baseCode(bases[i] & 0xff);
                 if (code < 0) {
                     return NOT_PACKABLE;
                 }
@@ -143,18 +117,7 @@ public class PackedBarcodeSet {
 
     /** @return the member that was packed as this value, or null if there is none. */
     public String get(final long packed) {
-        final long key = packed + 1;
-        int idx = slot(key);
-        while (true) {
-            final long k = keys[idx];
-            if (k == 0) {
-                return null;
-            }
-            if (k == key) {
-                return values[idx];
-            }
-            idx = (idx + 1) & mask;
-        }
+        return map.get(packed, barcodeLength);
     }
 
     /**
@@ -177,24 +140,9 @@ public class PackedBarcodeSet {
         return ret;
     }
 
-    /**
-     * Remove a member, so later lookups no longer find it.  The slot stays occupied (as a tombstone) so that probe
-     * sequences of other members are not broken.
-     */
+    /** Remove a member, so later lookups no longer find it. */
     public void remove(final long packed) {
-        final long key = packed + 1;
-        int idx = slot(key);
-        while (true) {
-            final long k = keys[idx];
-            if (k == 0) {
-                return;
-            }
-            if (k == key) {
-                values[idx] = null;
-                return;
-            }
-            idx = (idx + 1) & mask;
-        }
+        map.remove(packed, barcodeLength);
     }
 
     /**
@@ -202,32 +150,6 @@ public class PackedBarcodeSet {
      * base other than upper-case ACGT.
      */
     public static long pack(final String barcode) {
-        if (barcode.length() < 1 || barcode.length() > MAX_LENGTH) {
-            return NOT_PACKABLE;
-        }
-        long packed = 0;
-        for (int i = 0; i < barcode.length(); ++i) {
-            final char c = barcode.charAt(i);
-            final int code = c < BASE_CODE.length ? BASE_CODE[c] : -1;
-            if (code < 0) {
-                return NOT_PACKABLE;
-            }
-            packed = (packed << 2) | code;
-        }
-        return packed;
-    }
-
-    private void put(final long packed, final String barcode) {
-        final long key = packed + 1;
-        int idx = slot(key);
-        while (keys[idx] != 0) {
-            idx = (idx + 1) & mask;
-        }
-        keys[idx] = key;
-        values[idx] = barcode;
-    }
-
-    private int slot(final long key) {
-        return (int) ((key * 0x9E3779B97F4A7C15L) >>> hashShift);
+        return PackedBarcodeMap.pack(barcode);
     }
 }

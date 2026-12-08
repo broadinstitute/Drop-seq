@@ -124,7 +124,9 @@ public abstract class AbstractSplitBamClp extends CommandLineProgram {
     /**
      * History of what cell barcodes go into what writers.  This is updated when a new cell barcode is encountered.
      */
-    private final Map<String, Integer> cellBarcodeWriterIdxMap = new HashMap<>();
+    // The number of distinct cell barcodes is not known in advance.  This is a guess to start from, and the map grows.
+    private static final int EXPECTED_CELL_BARCODES = 2_000_000;
+    private final PackedBarcodeMap<Integer> cellBarcodeWriterIdxMap = new PackedBarcodeMap<>(EXPECTED_CELL_BARCODES);
 
 
     protected SamHeaderAndIterator headerAndIterator;
@@ -389,11 +391,8 @@ public abstract class AbstractSplitBamClp extends CommandLineProgram {
 
     protected void writeManifest(final File manifest) {
         MetricsFile<CellBarcodeSplitBamMetric, Integer> metricsFile = getMetricsFile();
-        for (final Map.Entry<String, Integer> entry : cellBarcodeWriterIdxMap.entrySet()) {
-            final Integer fileIndex = entry.getValue();
-            metricsFile.addMetric(new CellBarcodeSplitBamMetric(entry.getKey(), fileIndex,
-                    outputFiles.get(fileIndex)));
-        }
+        cellBarcodeWriterIdxMap.forEach((cellBarcode, fileIndex) ->
+                metricsFile.addMetric(new CellBarcodeSplitBamMetric(cellBarcode, fileIndex, outputFiles.get(fileIndex))));
         final BufferedWriter writer = IOUtil.openFileForBufferedWriting(manifest);
         metricsFile.write(writer);
         try {
