@@ -43,6 +43,7 @@ import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -389,18 +390,58 @@ public abstract class AbstractSplitBamClp extends CommandLineProgram {
      */
     protected abstract void splitBAMs();
 
+    /**
+     * Writes the manifest, one {@link CellBarcodeSplitBamMetric} row per cell barcode.  There can be hundreds of millions
+     * of barcodes, so this does not build a metric object per barcode ({@link MetricsFile#addMetric} keeps them all
+     * until the file is written).  {@link MetricsFile} writes the file around one placeholder row; the real rows are
+     * decoded from the barcode map one at a time and written where the placeholder was.
+     *
+     * While it doesn't feel good to 
+     */
     protected void writeManifest(final File manifest) {
-        MetricsFile<CellBarcodeSplitBamMetric, Integer> metricsFile = getMetricsFile();
-        cellBarcodeWriterIdxMap.forEach((cellBarcode, fileIndex) ->
-                metricsFile.addMetric(new CellBarcodeSplitBamMetric(cellBarcode, fileIndex, outputFiles.get(fileIndex))));
-        final BufferedWriter writer = IOUtil.openFileForBufferedWriting(manifest);
-        metricsFile.write(writer);
-        try {
-            writer.close();
+        final MetricsFile<CellBarcodeSplitBamMetric, Integer> metricsFile = getMetricsFile();
+        final boolean empty = cellBarcodeWriterIdxMap.size() == 0;
+        if (!empty) {
+            metricsFile.addMetric(new CellBarcodeSplitBamMetric(MANIFEST_PLACEHOLDER, 0, outputFiles.getFirst()));
+        }
+        final StringWriter template = new StringWriter();
+        metricsFile.write(template);
+        final String text = template.toString();
+        try (final BufferedWriter writer = IOUtil.openFileForBufferedWriting(manifest)) {
+            if (empty) {
+                writer.write(text);
+                return;
+            }
+            final String placeholderRow = manifestRow(MANIFEST_PLACEHOLDER, 0);
+            final int start = text.indexOf(placeholderRow);
+            if (start < 0 || text.indexOf(placeholderRow, start + 1) >= 0) {
+                throw new IllegalStateException("Manifest row format does not match MetricsFile:\n" + text);
+            }
+            writer.write(text, 0, start);
+            cellBarcodeWriterIdxMap.forEach((cellBarcode, fileIndex) -> {
+                try {
+                    writer.write(manifestRow(cellBarcode, fileIndex));
+                } catch (IOException e) {
+                    throw new RuntimeIOException("Exception writing " + manifest.getAbsolutePath(), e);
+                }
+            });
+            final int end = start + placeholderRow.length();
+            writer.write(text, end, text.length() - end);
         } catch (IOException e) {
             throw new RuntimeIOException("Exception writing " + manifest.getAbsolutePath(), e);
         }
     }
+
+    // Not a valid barcode, so it cannot be confused with a real row.
+    private static final String MANIFEST_PLACEHOLDER = "#placeholder#";
+
+    /** One manifest line, formatted as {@link MetricsFile} formats a {@link CellBarcodeSplitBamMetric}. */
+    private String manifestRow(final String cellBarcode, final int fileIndex) {
+        return manifestFormat.format(cellBarcode) + MetricsFile.SEPARATOR + manifestFormat.format(fileIndex) +
+                MetricsFile.SEPARATOR + manifestFormat.format(outputFiles.get(fileIndex)) + System.lineSeparator();
+    }
+
+    private final FormatUtil manifestFormat = new FormatUtil();
 
     private String getOutputNameRoot() {
         String outputName = OUTPUT.getName().replaceAll("\\" + BAM_EXTENSION + "$", "");
