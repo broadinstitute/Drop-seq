@@ -150,7 +150,8 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 		final SAMSequenceDictionary dictionary = snpIntervals.getHeader().getSequenceDictionary();
 		if (useCompactSort) {
 			this.pileupBuilder = () -> new CompactSnpUmiPileupIterator(compactInput, snpOverlapDetector, dictionary, cellBarcodeTag,
-					geneTag, molecularBarcodeTag, functionTag, cellBarcodes, meanGenotypeQuality, order, failFastThreshold, this.sink);
+					geneTag, molecularBarcodeTag, functionTag, cellBarcodes, meanGenotypeQuality, order, failFastThreshold, this.sink,
+					CompactSnpUmiPileupIterator.MAX_RECORDS_IN_RAM);
 		} else {
 			this.pileupBuilder = () -> buildFromFullReads(headerAndIter, compactInput, snpOverlapDetector, cellBarcodes,
 					meanGenotypeQuality, order, failFastThreshold, readMQ, logger);

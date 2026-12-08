@@ -137,22 +137,50 @@ public class SNPUMIBasePileupIteratorTest {
 	}
 
 	/**
-	 * The compact sorts must give the same pileups, in the same order, as sorting full reads.  Overlapping SNPs
-	 * with tied qualities are included because the choice between them depends on iteration order.
+	 * The compact sorts must give the same pileups, in the same order, as sorting full reads.  With the SNPs from the file,
+	 * each UMI overlaps one SNP; an extra SNP next to one of them makes UMIs overlap two SNPs with tied qualities, so one has
+	 * to be chosen.
 	 */
 	@Test
 	public void testCompactSortMatchesFullReadSort() {
 		final List<String> cellBarcodes = ParseBarcodeFile.readCellBarcodeFile(cellBCFile);
-		final IntervalList snpIntervals = IntervalList.fromFile(snpIntervalsFile);
-		snpIntervals.add(new Interval("HUMAN_1", 76227021, 76227021, false, "extra"));
+		final IntervalList oneSnpPerUmi = IntervalList.fromFile(snpIntervalsFile);
+		final IntervalList twoSnpsPerUmi = IntervalList.fromFile(snpIntervalsFile);
+		twoSnpsPerUmi.add(new Interval("HUMAN_1", 76227021, 76227021, false, "extra"));
 		final Map<Interval, Double> tied = new HashMap<>();
-		for (Interval i : snpIntervals) tied.put(i, 30d);
-		for (final SortOrder order : SortOrder.values()) {
-			for (final Map<Interval, Double> gq : Arrays.asList(tied, null)) {
-				final List<String> expected = pileups(snpIntervals, cellBarcodes, gq, order, false);
-				final List<String> actual = pileups(snpIntervals, cellBarcodes, gq, order, true);
-				Assert.assertFalse(expected.isEmpty());
-				Assert.assertEquals(actual, expected);
+		for (Interval i : twoSnpsPerUmi) tied.put(i, 30d);
+		for (final IntervalList snpIntervals : Arrays.asList(oneSnpPerUmi, twoSnpsPerUmi)) {
+			for (final SortOrder order : SortOrder.values()) {
+				for (final Map<Interval, Double> gq : Arrays.asList(tied, null)) {
+					final List<String> expected = pileups(snpIntervals, cellBarcodes, gq, order, false);
+					final List<String> actual = pileups(snpIntervals, cellBarcodes, gq, order, true);
+					Assert.assertFalse(expected.isEmpty());
+					Assert.assertEquals(actual, expected);
+				}
+			}
+		}
+	}
+
+	/**
+	 * With a fail fast threshold, a run in which no UMI overlaps a SNP stops with an error, with full reads and with the
+	 * compact sorts.  No read is near the second SNP in the file.
+	 */
+	@Test
+	public void testFailFast() {
+		final List<String> cellBarcodes = ParseBarcodeFile.readCellBarcodeFile(cellBCFile);
+		final IntervalList fromFile = IntervalList.fromFile(snpIntervalsFile);
+		final IntervalList noReads = new IntervalList(fromFile.getHeader());
+		noReads.add(fromFile.getIntervals().get(1));
+		for (final boolean compact : new boolean[] {false, true}) {
+			SNPUMIBasePileupIterator.useCompactSort = compact;
+			try {
+				final SNPUMIBasePileupIterator sbpi = new SNPUMIBasePileupIterator(
+						new SamHeaderAndIterator(smallBAMFile), noReads, GENE_NAME_TAG, GENE_STRAND_TAG, GENE_FUNCTION_TAG,
+						LOCUS_FUNCTION_LIST, STRAND_STRATEGY, GeneFunctionCommandLineBase.DEFAULT_FUNCTIONAL_STRATEGY, cellBarcodeTag,
+						molBCTag, snpTag, functionTag, readMQ, assignReadsToAllGenes, cellBarcodes, null, SortOrder.SNP_GENE, 1);
+				Assert.assertThrows(IllegalStateException.class, sbpi::hasNext);
+			} finally {
+				SNPUMIBasePileupIterator.useCompactSort = true;
 			}
 		}
 	}
