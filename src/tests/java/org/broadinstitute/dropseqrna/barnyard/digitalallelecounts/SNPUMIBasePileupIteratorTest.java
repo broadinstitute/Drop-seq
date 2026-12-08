@@ -26,6 +26,7 @@ package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -133,6 +134,54 @@ public class SNPUMIBasePileupIteratorTest {
 		genotypeQuality.put(snpIntervals.getIntervals().get(2), 100d);
 		testSNPQualities (snpIntervals, cellBarcodes, genotypeQuality, 8, "reject");
 				
+	}
+
+	/**
+	 * The compact sorts must give the same pileups, in the same order, as sorting full reads.  Overlapping SNPs
+	 * with tied qualities are included because the choice between them depends on iteration order.
+	 */
+	@Test
+	public void testCompactSortMatchesFullReadSort() {
+		final List<String> cellBarcodes = ParseBarcodeFile.readCellBarcodeFile(cellBCFile);
+		final IntervalList snpIntervals = IntervalList.fromFile(snpIntervalsFile);
+		snpIntervals.add(new Interval("HUMAN_1", 76227021, 76227021, false, "extra"));
+		final Map<Interval, Double> tied = new HashMap<>();
+		for (Interval i : snpIntervals) tied.put(i, 30d);
+		for (final SortOrder order : SortOrder.values()) {
+			for (final Map<Interval, Double> gq : Arrays.asList(tied, null)) {
+				final List<String> expected = pileups(snpIntervals, cellBarcodes, gq, order, false);
+				final List<String> actual = pileups(snpIntervals, cellBarcodes, gq, order, true);
+				Assert.assertFalse(expected.isEmpty());
+				Assert.assertEquals(actual, expected);
+			}
+		}
+	}
+
+	private List<String> pileups(final IntervalList snpIntervals, final List<String> cellBarcodes, final Map<Interval, Double> gq,
+			final SortOrder order, final boolean compact) {
+		SNPUMIBasePileupIterator.useCompactSort = compact;
+		try {
+			final SNPUMIBasePileupIterator sbpi = new SNPUMIBasePileupIterator(
+					new SamHeaderAndIterator(smallBAMFile), snpIntervals, GENE_NAME_TAG, GENE_STRAND_TAG, GENE_FUNCTION_TAG,
+					LOCUS_FUNCTION_LIST, STRAND_STRATEGY, GeneFunctionCommandLineBase.DEFAULT_FUNCTIONAL_STRATEGY, cellBarcodeTag,
+					molBCTag, snpTag, functionTag, readMQ, assignReadsToAllGenes, cellBarcodes, gq, order);
+			final List<String> result = new ArrayList<>();
+			while (sbpi.hasNext()) {
+				final SNPUMIBasePileup p = sbpi.next();
+				// The order of the reads within a pileup is not part of the result (the legacy path used hash order), so compare
+				// each pileup's (base, quality) pairs sorted; the count of pairs still has to match.
+				final List<Character> bases = p.getBasesAsCharacters();
+				final List<Byte> quals = p.getQualities();
+				final List<String> baseQuals = new ArrayList<>(bases.size());
+				for (int i = 0; i < bases.size(); i++) baseQuals.add(bases.get(i) + "" + quals.get(i));
+				Collections.sort(baseQuals);
+				result.add(p.getSNPInterval() + "|" + p.getGene() + "|" + p.getCell() + "|" + p.getMolecularBarcode() + "|"
+						+ baseQuals + "|" + p.getLocusFunctions());
+			}
+			return result;
+		} finally {
+			SNPUMIBasePileupIterator.useCompactSort = true;
+		}
 	}
 
 	private void testSNPQualities (IntervalList snpIntervals, List<String> cellBarcodes, Map<Interval, Double> genotypeQuality, int expectedPileUps, String expectedSnpNamePrefix) {
