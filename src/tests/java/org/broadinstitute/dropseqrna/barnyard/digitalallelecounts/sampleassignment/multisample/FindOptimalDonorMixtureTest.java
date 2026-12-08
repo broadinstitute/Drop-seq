@@ -325,10 +325,10 @@ public class FindOptimalDonorMixtureTest {
 		SamplePairAssignmentForCell best = result.getBestAssignment();
 		// giving the optimizer a little bit of wiggle room because it seems instable between command line, running in eclipse, etc.
 		// Wiggle room needed to be increased when moving to Java 8
-		Assert.assertEquals(best.getSampleOneSingleLikelihood(),-136.567186376513, 1.5);
-		Assert.assertEquals(best.getSampleTwoSingleLikelihood(),-143.69058144182128, 1);
-		Assert.assertEquals(best.getDoubletLikelihood(),-113.6789932134311, 1);
-		Assert.assertEquals(best.getMixture(), 0.53, 0.01);
+		Assert.assertEquals(best.getSampleOneSingleLikelihood(),-138.17464139972796, 1.5);
+		Assert.assertEquals(best.getSampleTwoSingleLikelihood(),-142.69058144182128, 1);
+		Assert.assertEquals(best.getDoubletLikelihood(),-113.94395239885068, 1);
+		Assert.assertEquals(best.getMixture(), 0.516, 0.01);
 
 	}
 	

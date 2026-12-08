@@ -25,6 +25,7 @@ package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -192,8 +193,8 @@ public class SNPUMICellReadIteratorWrapper extends CountChangingIteratorWrapper<
 		}
 		
 		// if there are multiple SNPs seen by this UMI, select the best SNP, and the reads that support that SNP.
-		if (this.meanGenotypeQuality!=null) {					
-			Interval snpInterval = getBestSNP(snpIntervalToReadMap.keySet());
+		if (this.meanGenotypeQuality!=null) {
+			Interval snpInterval = chooseSnp(snpIntervalToReadMap, this.meanGenotypeQuality);
 			String intervalString=IntervalTagComparator.toString(snpInterval);
 			
 			List<SAMRecord> result = new ArrayList<> (snpIntervalToReadMap.get(snpInterval));			
@@ -219,19 +220,39 @@ public class SNPUMICellReadIteratorWrapper extends CountChangingIteratorWrapper<
 		this.recordsPass++;
 	}
 	
-	private Interval getBestSNP (Collection<Interval> snpIntervals) {
+	/**
+	 * Chooses the SNP a UMI that overlaps several SNPs is assigned to: the SNP with the highest mean genotype quality; among
+	 * those, the one the most reads of the UMI overlap; among those, the lowest position.  The choice does not depend on the
+	 * order of the map.
+	 * @param snpToReads each SNP the UMI overlaps, and the reads of the UMI that overlap it
+	 * @param meanGenotypeQuality the mean genotype quality of each SNP
+	 * @return the chosen SNP
+	 */
+	public static Interval chooseSnp (final Map<Interval, ? extends Collection<?>> snpToReads, final Map<Interval, Double> meanGenotypeQuality) {
 		// set the worse score to be worse than the missing value of -1.
-		double maxGQ=-2d;
+		double bestGQ=-2d;
+		int bestReads=-1;
 		Interval best=null;
-		
-		for (Interval i: snpIntervals) {
-			double gq = this.meanGenotypeQuality.get(i);
-			if (gq>maxGQ) {
-				maxGQ=gq;
-				best=i;
+		for (Map.Entry<Interval, ? extends Collection<?>> e: snpToReads.entrySet()) {
+			final Interval snp = e.getKey();
+			final double gq = meanGenotypeQuality.get(snp);
+			final int reads = e.getValue().size();
+			if (gq>bestGQ || (gq==bestGQ && (reads>bestReads || (reads==bestReads && comparePosition(snp, best)<0)))) {
+				bestGQ=gq;
+				bestReads=reads;
+				best=snp;
 			}
 		}
 		return (best);
+	}
+
+	/** Orders SNPs by contig name, start, end, then name (no name first). */
+	private static int comparePosition (final Interval a, final Interval b) {
+		int result = a.getContig().compareTo(b.getContig());
+		if (result==0) result = Integer.compare(a.getStart(), b.getStart());
+		if (result==0) result = Integer.compare(a.getEnd(), b.getEnd());
+		if (result==0) result = Comparator.nullsFirst(Comparator.<String>naturalOrder()).compare(a.getName(), b.getName());
+		return result;
 	}
 
 
