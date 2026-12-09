@@ -100,21 +100,16 @@ extends CommandLineProgram {
         final String[] inputOrderBarcodes = Arrays.stream(readers).flatMap(r -> Arrays.stream(r.cellBarcodes)).toArray(String[]::new);
         final int numCellBarcodes = inputOrderBarcodes.length;
         final int[] outputToInput = sortedOrder(inputOrderBarcodes);
-        final String[] row = new String[numCellBarcodes + 1];
 
         // Write header row
-        row[0] = DigitalExpression.GENE_COLUMN;
-        for (int k = 0; k < numCellBarcodes; ++k) {
-            row[k + 1] = inputOrderBarcodes[outputToInput[k]];
-        }
-        writeLine(out, row);
+        writeLine(out, DigitalExpression.GENE_COLUMN, inputOrderBarcodes, outputToInput);
 
-        // Values for one gene, in input order, before they are put into output order.
+        // One gene's values, one String per cell, held in input order.  They are kept as separate fields and are
+        // never joined into a single line String: writeLine() writes them one at a time in output order, via outputToInput.
         final String[] inputOrderValues = new String[numCellBarcodes];
         // Write gene rows
         String nextGene;
         while ((nextGene = getNextGene(readers)) != null) {
-            row[0] = nextGene;
             int i = 0;
             for (final DgeReader reader: readers) {
                 if (nextGene.equals(reader.nextGene())) {
@@ -126,10 +121,7 @@ extends CommandLineProgram {
                 }
                 i += reader.numCellBarcodes;
             }
-            for (int k = 0; k < numCellBarcodes; ++k) {
-                row[k + 1] = inputOrderValues[outputToInput[k]];
-            }
-            writeLine(out, row);
+            writeLine(out, nextGene, inputOrderValues, outputToInput);
         }
         try {
             out.close();
@@ -148,12 +140,21 @@ extends CommandLineProgram {
                 .mapToInt(Integer::intValue).toArray();
     }
 
-    private void writeLine(final BufferedWriter out, final String[] row) {
+    /**
+     * Write one line: the first field, then the values in the order given by outputToInput.  Fields are written
+     * one at a time, because joining a row of one field per cell into a single string first is expensive.
+     */
+    private void writeLine(final BufferedWriter out, final String first, final String[] values, final int[] outputToInput) {
         try {
-            out.write(String.join("\t", row));
+            out.write(first);
+            for (final int k : outputToInput) {
+                // Joining the fields into one String first was the main cost of this program.
+                out.write('\t');
+                out.write(values[k]);
+            }
             out.newLine();
-        } catch (final Exception e) {
-            throw new RuntimeIOException("Error writing row: " + String.join("\t", row), e);
+        } catch (final IOException e) {
+            throw new RuntimeIOException("Error writing row: " + first, e);
         }
     }
 
