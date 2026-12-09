@@ -35,11 +35,13 @@ import picard.util.TabbedInputParser;
 
 import java.io.*;
 import java.util.*;
+import java.util.stream.IntStream;
 
 @CommandLineProgramProperties(
         summary = "Merges multiple tabular dense Digital Gene Expression files into a single dense tabular file.  " +
                 "It is assumed that the cell barcodes in the inputs are non-overlapping, and that genes are in " +
-                "alphabetic order.",
+                "alphabetic order.  Cells are written in cell barcode order, so the output " +
+                "does not depend on how cells were divided among the inputs or on the order of the inputs.",
         oneLineSummary = "Merges multiple tabular dense Digital Gene Expression files into a single dense tabular file.",
         programGroup = DropSeq.class
 )
@@ -94,35 +96,38 @@ extends CommandLineProgram {
             new DgeHeaderCodec().encode(out, mergedHeader);
         }
         final DgeReader[] readers = openInputs();
-        final int numCellBarcodes = Arrays.stream(readers).sequential().map(r -> r.numCellBarcodes).reduce(0, Integer::sum);
+        // Cell barcodes in input order, and for each output column the input-order index of the cell written there.
+        final String[] inputOrderBarcodes = Arrays.stream(readers).flatMap(r -> Arrays.stream(r.cellBarcodes)).toArray(String[]::new);
+        final int numCellBarcodes = inputOrderBarcodes.length;
+        final int[] outputToInput = sortedOrder(inputOrderBarcodes);
         final String[] row = new String[numCellBarcodes + 1];
 
         // Write header row
         row[0] = DigitalExpression.GENE_COLUMN;
-        int i = 1;
-        for (final DgeReader reader: readers) {
-            System.arraycopy(reader.cellBarcodes, 0, row, i, reader.numCellBarcodes);
-            i += reader.numCellBarcodes;
-        }
-        if (i != numCellBarcodes + 1) {
-            throw new IllegalStateException("Unpossible! Expected " + numCellBarcodes + " cell barcodes, but found " + i);
+        for (int k = 0; k < numCellBarcodes; ++k) {
+            row[k + 1] = inputOrderBarcodes[outputToInput[k]];
         }
         writeLine(out, row);
 
+        // Values for one gene, in input order, before they are put into output order.
+        final String[] inputOrderValues = new String[numCellBarcodes];
         // Write gene rows
         String nextGene;
         while ((nextGene = getNextGene(readers)) != null) {
             row[0] = nextGene;
-            i = 1;
+            int i = 0;
             for (final DgeReader reader: readers) {
                 if (nextGene.equals(reader.nextGene())) {
                     // current gene is present in this DGE so copy its expression values
-                    System.arraycopy(reader.nextRow(), 1, row, i, reader.numCellBarcodes);
+                    System.arraycopy(reader.nextRow(), 1, inputOrderValues, i, reader.numCellBarcodes);
                 } else {
                     // current gene is not present in this DGE so use missing values
-                    System.arraycopy(reader.getMissingValues(), 0,  row, i, reader.numCellBarcodes);
+                    System.arraycopy(reader.getMissingValues(), 0, inputOrderValues, i, reader.numCellBarcodes);
                 }
                 i += reader.numCellBarcodes;
+            }
+            for (int k = 0; k < numCellBarcodes; ++k) {
+                row[k + 1] = inputOrderValues[outputToInput[k]];
             }
             writeLine(out, row);
         }
@@ -133,6 +138,14 @@ extends CommandLineProgram {
         }
         CloserUtil.close(readers);
         return 0;
+    }
+
+    /**
+     * @return the indices of the (unique) values, in the order that visits the values in ascending order.
+     */
+    private static int[] sortedOrder(final String[] values) {
+        return IntStream.range(0, values.length).boxed().sorted(Comparator.comparing(k -> values[k]))
+                .mapToInt(Integer::intValue).toArray();
     }
 
     private void writeLine(final BufferedWriter out, final String[] row) {
