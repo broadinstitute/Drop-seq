@@ -138,18 +138,21 @@ public class FilterDge extends CommandLineProgram{
 
         final Map<String, DigitalExpression.DESummary> summaries = maybePopulateSummaries(cellsRetain);
 
+		final int [] retainPositions = getRetainPositions(cellsRetain, headerPositionMap);
+		final DigitalExpression.DESummary [] retainSummaries = getRetainSummaries(cellsRetain, summaries);
+
 		// write the header of the output file.
 		writeLine(cellsRetain, out, true);
 
 		// parse the bulk of the file, write out lines
 		Set<String> genesRetain = getRetainRemoveSet(this.GENES_RETAIN);
 		Set<String> genesRemove = getRetainRemoveSet(this.GENES_REMOVE);
+		final RetainRemoveList<String> geneFilter = new RetainRemoveList<>();
 		int counter=0;
 		while (parser.hasNext()) {
-			String [] line = parser.next();
-			List<String> lineParsed = buildBodyLine(line, genesRetain, genesRemove, cellsRetain, headerPositionMap, summaries);
-			if (lineParsed!=null)
-				writeLine(lineParsed, out, false);
+			String outLine = buildBodyLine(parser.next(), geneFilter, genesRetain, genesRemove, retainPositions, retainSummaries);
+			if (outLine != null)
+				out.println(outLine);
 			if (counter%PROGRESS_INTERVAL==0) log.info("Processed [" + counter +"] lines");
 			counter++;
 		}
@@ -167,41 +170,51 @@ public class FilterDge extends CommandLineProgram{
 	}
 
 	/**
-	 * Builds one line of output - a single gene with the subset of cells that are retained.
-	 * Can return null if the gene should not be retained.
+	 * @return for each retained cell, its position in an unfiltered DGE line.  Computed once rather than once per gene.
 	 */
-	private List<String> buildBodyLine (final String [] line, final Set<String> genesRetain,
-										final Set<String> genesRemove, final List<String> cellsRetain,
-										final Map<String, Integer> headerPositionMap,
-										final Map<String, DigitalExpression.DESummary> summaries) {
+	private int [] getRetainPositions (final List<String> cellsRetain, final Map<String, Integer> headerPositionMap) {
+		return cellsRetain.stream().mapToInt(headerPositionMap::get).toArray();
+	}
 
-		String gene = line[0];
-		boolean retain = new RetainRemoveList<String>().retainElement(gene, genesRetain, genesRemove);
-		if (!retain) return null;
-		List<String> result = new ArrayList<>();
-		List<Double> values = new ArrayList<>();
-		// only write the gene 
-		if (cellsRetain.size()>0)
-			result.add(gene);
-		for (String s: cellsRetain) {
-			// get the position in the unfiltered line
-			int pos = headerPositionMap.get(s);
-			// result element
-			String e = line[pos];
-			double d = Double.parseDouble(line[pos]);
-			if (summaries != null && d > 0) {
-				DigitalExpression.DESummary summary = summaries.get(s);
-				++summary.NUM_GENES;
-				summary.NUM_TRANSCRIPTS += (int)d;
+	/**
+	 * @return for each retained cell, its summary, or null if no summaries are being written.
+	 */
+	private DigitalExpression.DESummary [] getRetainSummaries (final List<String> cellsRetain,
+																final Map<String, DigitalExpression.DESummary> summaries) {
+		if (summaries == null) return null;
+		return cellsRetain.stream().map(summaries::get).toArray(DigitalExpression.DESummary[]::new);
+	}
+
+	/**
+	 * Builds one line of output - a single gene with the subset of cells that are retained.
+	 * Only values that are not the literal "0" are parsed as numbers.
+	 * @return the output line, or null if the gene is not retained or has no value > 0 in the retained cells.
+	 */
+	private String buildBodyLine (final String [] line, final RetainRemoveList<String> geneFilter, final Set<String> genesRetain,
+									final Set<String> genesRemove, final int [] retainPositions,
+									final DigitalExpression.DESummary [] retainSummaries) {
+
+		if (retainPositions.length == 0) return null;
+		final String gene = line[0];
+		if (!geneFilter.retainElement(gene, genesRetain, genesRemove)) return null;
+
+		final StringBuilder sb = new StringBuilder(gene);
+		boolean anyPositive = false;
+		for (int i = 0; i < retainPositions.length; i++) {
+			final String value = line[retainPositions[i]];
+			sb.append('\t').append(value);
+			if (value.length() == 1 && value.charAt(0) == '0') continue;
+			final double d = Double.parseDouble(value);
+			if (d > 0) {
+				anyPositive = true;
+				if (retainSummaries != null) {
+					++retainSummaries[i].NUM_GENES;
+					retainSummaries[i].NUM_TRANSCRIPTS += (int)d;
+				}
 			}
-			values.add(d);
-			result.add(e);
 		}
-		// check if any values > 0.  If so, return the entire gene.  If not, return null.
-		for (Double d: values)
-			if (d>0) return result;
-
-		return null;
+		// only genes with at least one value > 0 are written.
+		return anyPositive ? sb.toString() : null;
 	}
 
 	private Map<String, Integer> getSamplePositionMap (final String [] header) {
