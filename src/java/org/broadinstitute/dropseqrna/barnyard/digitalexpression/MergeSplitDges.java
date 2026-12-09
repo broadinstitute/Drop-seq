@@ -35,11 +35,13 @@ import picard.util.TabbedInputParser;
 
 import java.io.*;
 import java.util.*;
+import java.util.stream.IntStream;
 
 @CommandLineProgramProperties(
         summary = "Merges multiple tabular dense Digital Gene Expression files into a single dense tabular file.  " +
                 "It is assumed that the cell barcodes in the inputs are non-overlapping, and that genes are in " +
-                "alphabetic order.",
+                "alphabetic order.  Cells are written in cell barcode order, so the output " +
+                "does not depend on how cells were divided among the inputs or on the order of the inputs.",
         oneLineSummary = "Merges multiple tabular dense Digital Gene Expression files into a single dense tabular file.",
         programGroup = DropSeq.class
 )
@@ -94,37 +96,32 @@ extends CommandLineProgram {
             new DgeHeaderCodec().encode(out, mergedHeader);
         }
         final DgeReader[] readers = openInputs();
-        final int numCellBarcodes = Arrays.stream(readers).sequential().map(r -> r.numCellBarcodes).reduce(0, Integer::sum);
-        final String[] row = new String[numCellBarcodes + 1];
+        // Cell barcodes in input order, and for each output column the input-order index of the cell written there.
+        final String[] inputOrderBarcodes = Arrays.stream(readers).flatMap(r -> Arrays.stream(r.cellBarcodes)).toArray(String[]::new);
+        final int numCellBarcodes = inputOrderBarcodes.length;
+        final int[] outputToInput = sortedOrder(inputOrderBarcodes);
 
         // Write header row
-        row[0] = DigitalExpression.GENE_COLUMN;
-        int i = 1;
-        for (final DgeReader reader: readers) {
-            System.arraycopy(reader.cellBarcodes, 0, row, i, reader.numCellBarcodes);
-            i += reader.numCellBarcodes;
-        }
-        if (i != numCellBarcodes + 1) {
-            throw new IllegalStateException("Unpossible! Expected " + numCellBarcodes + " cell barcodes, but found " + i);
-        }
-        writeLine(out, row);
+        writeLine(out, DigitalExpression.GENE_COLUMN, inputOrderBarcodes, outputToInput);
 
+        // One gene's values, one String per cell, held in input order.  They are kept as separate fields and are
+        // never joined into a single line String: writeLine() writes them one at a time in output order, via outputToInput.
+        final String[] inputOrderValues = new String[numCellBarcodes];
         // Write gene rows
         String nextGene;
         while ((nextGene = getNextGene(readers)) != null) {
-            row[0] = nextGene;
-            i = 1;
+            int i = 0;
             for (final DgeReader reader: readers) {
                 if (nextGene.equals(reader.nextGene())) {
                     // current gene is present in this DGE so copy its expression values
-                    System.arraycopy(reader.nextRow(), 1, row, i, reader.numCellBarcodes);
+                    System.arraycopy(reader.nextRow(), 1, inputOrderValues, i, reader.numCellBarcodes);
                 } else {
                     // current gene is not present in this DGE so use missing values
-                    System.arraycopy(reader.getMissingValues(), 0,  row, i, reader.numCellBarcodes);
+                    System.arraycopy(reader.getMissingValues(), 0, inputOrderValues, i, reader.numCellBarcodes);
                 }
                 i += reader.numCellBarcodes;
             }
-            writeLine(out, row);
+            writeLine(out, nextGene, inputOrderValues, outputToInput);
         }
         try {
             out.close();
@@ -135,12 +132,29 @@ extends CommandLineProgram {
         return 0;
     }
 
-    private void writeLine(final BufferedWriter out, final String[] row) {
+    /**
+     * @return the indices of the (unique) values, in the order that visits the values in ascending order.
+     */
+    private static int[] sortedOrder(final String[] values) {
+        return IntStream.range(0, values.length).boxed().sorted(Comparator.comparing(k -> values[k]))
+                .mapToInt(Integer::intValue).toArray();
+    }
+
+    /**
+     * Write one line: the first field, then the values in the order given by outputToInput.  Fields are written
+     * one at a time, because joining a row of one field per cell into a single string first is expensive.
+     */
+    private void writeLine(final BufferedWriter out, final String first, final String[] values, final int[] outputToInput) {
         try {
-            out.write(String.join("\t", row));
+            out.write(first);
+            for (final int k : outputToInput) {
+                // Joining the fields into one String first was the main cost of this program.
+                out.write('\t');
+                out.write(values[k]);
+            }
             out.newLine();
-        } catch (final Exception e) {
-            throw new RuntimeIOException("Error writing row: " + String.join("\t", row), e);
+        } catch (final IOException e) {
+            throw new RuntimeIOException("Error writing row: " + first, e);
         }
     }
 

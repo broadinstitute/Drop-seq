@@ -27,10 +27,17 @@ import org.broadinstitute.dropseqrna.utils.TestUtils;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
+import htsjdk.samtools.util.IOUtil;
+
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.IOException;
+import java.io.PrintWriter;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.function.IntPredicate;
 
 public class MergeSplitDgesTest {
  private static final File TEST_DATA_DIR = new File("testdata/org/broadinstitute/dropseq/barnyard/digitalexpression/tools");
@@ -85,5 +92,75 @@ public class MergeSplitDgesTest {
   clp.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".txt.gz");
   clp.doWork();
 
+ }
+ /**
+  * The merged output must not depend on which input a cell is in, or on the order of the inputs.
+  * The same cells are divided into two slices in two different ways, and each way is merged in both input orders.
+  */
+ @Test
+ public void testOutputIndependentOfSliceAssignmentAndInputOrder() throws IOException {
+  final List<String[]> merged = readDenseRows(EXPECTED_OUTPUT);
+  final List<List<String>> outputs = new ArrayList<>();
+  final IntPredicate[] assignments = {c -> c % 2 == 0, c -> c % 3 == 0};
+  for (final IntPredicate toFirstSlice : assignments) {
+   final File first = writeColumns(merged, toFirstSlice);
+   final File second = writeColumns(merged, c -> !toFirstSlice.test(c));
+   outputs.add(mergeAndReadRows(Arrays.asList(first, second)));
+   outputs.add(mergeAndReadRows(Arrays.asList(second, first)));
+  }
+  // Also the original two-slice split of the same cells.
+  outputs.add(mergeAndReadRows(INPUTS));
+  outputs.add(mergeAndReadRows(Arrays.asList(INPUT2, INPUT1)));
+  for (int i = 1; i < outputs.size(); i++) {
+   Assert.assertEquals(outputs.get(i), outputs.get(0), "output " + i);
+  }
+  final String[] barcodes = outputs.get(0).get(0).split("\t");
+  final String[] sorted = barcodes.clone();
+  Arrays.sort(sorted, 1, sorted.length);
+  Assert.assertEquals(barcodes, sorted);
+ }
+
+ private List<String> mergeAndReadRows(final List<File> inputs) throws IOException {
+  final MergeSplitDges clp = new MergeSplitDges();
+  clp.INPUT = inputs;
+  clp.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".txt.gz");
+  Assert.assertEquals(clp.doWork(), 0);
+  final List<String> rows = new ArrayList<>();
+  for (final String[] r : readDenseRows(clp.OUTPUT)) {
+   rows.add(String.join("\t", r));
+  }
+  return rows;
+ }
+
+ /** Rows of a dense DGE, header row (GENE + barcodes) first, comment lines skipped. */
+ private static List<String[]> readDenseRows(final File dge) throws IOException {
+  final List<String[]> rows = new ArrayList<>();
+  try (BufferedReader reader = IOUtil.openFileForBufferedReading(dge)) {
+   String line;
+   while ((line = reader.readLine()) != null) {
+    if (!line.startsWith("#")) {
+     rows.add(line.split("\t", -1));
+    }
+   }
+  }
+  return rows;
+ }
+
+ /** Write a dense DGE holding only the cell columns (index 0 = first cell) selected by the predicate. */
+ private static File writeColumns(final List<String[]> rows, final IntPredicate keepCell) throws IOException {
+  final File out = TestUtils.getTempReportFile("MergeDgeSlice", ".txt.gz");
+  try (PrintWriter w = new PrintWriter(IOUtil.openFileForWriting(out))) {
+   for (final String[] row : rows) {
+    final List<String> kept = new ArrayList<>();
+    kept.add(row[0]);
+    for (int c = 0; c < row.length - 1; c++) {
+     if (keepCell.test(c)) {
+      kept.add(row[c + 1]);
+     }
+    }
+    w.println(String.join("\t", kept));
+   }
+  }
+  return out;
  }
 }
