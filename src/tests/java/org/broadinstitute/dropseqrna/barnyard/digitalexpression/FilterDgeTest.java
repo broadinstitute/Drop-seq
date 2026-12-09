@@ -34,9 +34,12 @@ import org.testng.annotations.Test;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintWriter;
+import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 public class FilterDgeTest {
@@ -121,5 +124,74 @@ public class FilterDgeTest {
                 {true},
                 {false}
         };
+    }
+
+    /**
+     * Hand-written DGE.  g2 is all zero in the retained cells, g3 only has values in an excluded cell, and g6 has
+     * zeros that are not the literal "0".
+     */
+    private static final String[] SMALL_DGE = {
+            "GENE\tc1\tc2\tc3\tc4",
+            "g1\t0\t2\t0\t1",
+            "g2\t0\t0\t0\t0",
+            "g3\t3\t0\t0\t0",
+            "g4\t1\t1\t5\t0",
+            "g5\t0\t0\t0\t7",
+            "g6\t0.0\t0.0\t0.0\t0.0"};
+
+    private List<String> runSmallFilter(final String[] cellsRetain, final String[] genesRetain, final String[] genesRemove,
+                                         final File outputSummary) throws IOException {
+        final File inDge = File.createTempFile("testFilteringSmall.in.", ".txt");
+        inDge.deleteOnExit();
+        Files.write(inDge.toPath(), Arrays.asList(SMALL_DGE));
+        final File outDge = File.createTempFile("testFilteringSmall.out.", ".txt");
+        outDge.deleteOnExit();
+        final FilterDge fd = new FilterDge();
+        fd.INPUT = inDge;
+        fd.OUTPUT = outDge;
+        fd.OUTPUT_HEADER = false;
+        fd.CELLS_RETAIN = makeListFile(cellsRetain);
+        fd.GENES_RETAIN = genesRetain == null ? null : makeListFile(genesRetain);
+        fd.GENES_REMOVE = genesRemove == null ? null : makeListFile(genesRemove);
+        fd.OUTPUT_SUMMARY = outputSummary;
+        Assert.assertEquals(fd.doWork(), 0);
+        return Files.readAllLines(outDge.toPath());
+    }
+
+    private File makeListFile(final String[] values) throws IOException {
+        final File f = File.createTempFile("testFilteringSmall.", ".list");
+        f.deleteOnExit();
+        Files.write(f.toPath(), Arrays.asList(values));
+        return f;
+    }
+
+    @Test
+    public void testFilteringCellsAndGenes() throws IOException {
+        final File summaryFile = File.createTempFile("testFilteringSmall.", DigitalExpressionTestUtil.DIGITAL_EXPRESSION_SUMMARY_EXTENSION);
+        summaryFile.deleteOnExit();
+        // Cells come out in input order, not retain-file order; genes with nothing > 0 in the retained cells are dropped.
+        final String[] cells = {"c4", "c2"};
+        Assert.assertEquals(runSmallFilter(cells, null, null, summaryFile),
+                Arrays.asList("GENE\tc2\tc4", "g1\t2\t1", "g4\t1\t0", "g5\t0\t7"));
+        final Map<String, DigitalExpression.DESummary> summaries = new HashMap<>();
+        final List<DigitalExpression.DESummary> beans = MetricsFile.readBeans(summaryFile);
+        for (final DigitalExpression.DESummary summary : beans)
+            summaries.put(summary.CELL_BARCODE, summary);
+        Assert.assertEquals(summaries.size(), 2);
+        Assert.assertEquals(summaries.get("c2").NUM_GENES, 2);
+        Assert.assertEquals(summaries.get("c2").NUM_TRANSCRIPTS, 3);
+        Assert.assertEquals(summaries.get("c4").NUM_GENES, 2);
+        Assert.assertEquals(summaries.get("c4").NUM_TRANSCRIPTS, 8);
+
+        Assert.assertEquals(runSmallFilter(cells, null, new String[]{"g4"}, null),
+                Arrays.asList("GENE\tc2\tc4", "g1\t2\t1", "g5\t0\t7"));
+        // GENES_RETAIN wins over GENES_REMOVE, and genes outside a non-empty GENES_RETAIN are removed.
+        Assert.assertEquals(runSmallFilter(cells, new String[]{"g4", "g5"}, new String[]{"g4"}, null),
+                Arrays.asList("GENE\tc2\tc4", "g4\t1\t0", "g5\t0\t7"));
+    }
+
+    @Test
+    public void testFilteringNoCellsRetained() throws IOException {
+        Assert.assertTrue(runSmallFilter(new String[0], null, null, null).isEmpty());
     }
 }

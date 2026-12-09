@@ -27,7 +27,6 @@ import java.io.BufferedInputStream;
 import java.io.File;
 import java.io.PrintStream;
 import java.io.PrintWriter;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -142,7 +141,7 @@ public class FilterDge extends CommandLineProgram{
 		final DigitalExpression.DESummary [] retainSummaries = getRetainSummaries(cellsRetain, summaries);
 
 		// write the header of the output file.
-		writeLine(cellsRetain, out, true);
+		writeCellHeader(cellsRetain, out);
 
 		// parse the bulk of the file, write out lines
 		Set<String> genesRetain = getRetainRemoveSet(this.GENES_RETAIN);
@@ -253,17 +252,11 @@ public class FilterDge extends CommandLineProgram{
 		return (result);
 	}
 
-	private void writeLine (final List<String> line, final PrintStream out, final boolean addGeneHeader) {
-		List<String> lineOut = new ArrayList<>(line);
-
-		// short-circuit: only write the line if there is at least one donor. 		
-		if (line.size()==0) 
+	private void writeCellHeader (final List<String> cellsRetain, final PrintStream out) {
+		// only write the line if there is at least one cell.
+		if (cellsRetain.isEmpty())
 			return;
-		
-		if (addGeneHeader)
-			lineOut.add(0, this.GENE_HEADER);
-		String b = StringUtils.join(lineOut, "\t");
-		out.println(b);
+		out.println(GENE_HEADER + "\t" + StringUtils.join(cellsRetain, "\t"));
 	}
 
 	/**
