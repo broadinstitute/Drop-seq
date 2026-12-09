@@ -41,6 +41,7 @@ import picard.sam.MergeSamFiles;
 import java.io.File;
 import java.io.IOException;
 import java.io.PrintStream;
+import java.io.StringWriter;
 import java.nio.file.Files;
 import java.nio.file.StandardCopyOption;
 import java.util.*;
@@ -124,6 +125,14 @@ public class SplitBamByCellTest {
             final Map<String, Integer> expectedManifest = loadCellBarcodeManifest(EXPECTED_MANIFEST);
             final Map<String, Integer> actualManifest = loadCellBarcodeManifest(bamSplitter.OUTPUT_MANIFEST);
             Assert.assertEquals(expectedManifest, actualManifest);
+
+            // The manifest is written row by row; it must be exactly what MetricsFile writes for the same rows.
+            final MetricsFile<CellBarcodeSplitBamMetric, Integer> rewritten = new MetricsFile<>();
+            MetricsFile.readHeaders(bamSplitter.OUTPUT_MANIFEST).forEach(rewritten::addHeader);
+            rewritten.addAllMetrics(MetricsFile.readBeans(bamSplitter.OUTPUT_MANIFEST));
+            final StringWriter expectedText = new StringWriter();
+            rewritten.write(expectedText);
+            Assert.assertEquals(Files.readString(bamSplitter.OUTPUT_MANIFEST.toPath()), expectedText.toString());
 		} catch (IOException ex) {
 			throw new RuntimeException("Error running the test", ex);
 		}
