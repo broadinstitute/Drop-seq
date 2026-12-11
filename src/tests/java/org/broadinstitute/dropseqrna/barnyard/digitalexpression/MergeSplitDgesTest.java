@@ -25,6 +25,7 @@ package org.broadinstitute.dropseqrna.barnyard.digitalexpression;
 
 import org.broadinstitute.dropseqrna.utils.TestUtils;
 import org.testng.Assert;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 import htsjdk.samtools.util.IOUtil;
@@ -36,6 +37,11 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.List;
 import java.util.function.IntPredicate;
 
@@ -118,6 +124,89 @@ public class MergeSplitDgesTest {
   final String[] sorted = barcodes.clone();
   Arrays.sort(sorted, 1, sorted.length);
   Assert.assertEquals(barcodes, sorted);
+ }
+
+ /**
+  * Three generated inputs whose genes differ (so missing values are filled), with unshared random cell barcodes, whose
+  * output is several BGZF blocks.  The expected rows are computed here, without the merging code: cells in barcode
+  * order and genes in alphabetic order.  The output must be the same at any number of compression threads.
+  */
+ @DataProvider(name = "numThreads")
+ public Object[][] numThreads() {
+  return new Object[][]{{1}, {4}};
+ }
+
+ @Test(dataProvider = "numThreads")
+ public void testLargeOutputAtAnyNumberOfThreads(final int numThreads) throws IOException {
+  final Random random = new Random(1);
+  final Set<String> usedBarcodes = new HashSet<>();
+  final List<File> inputs = new ArrayList<>();
+  // barcode -> gene -> value
+  final Map<String, Map<String, String>> expected = new TreeMap<>();
+  final int numGenes = 60;
+  for (int i = 0; i < 3; i++) {
+   final List<String> barcodes = new ArrayList<>();
+   while (barcodes.size() < 4000) {
+    final StringBuilder barcode = new StringBuilder();
+    for (int b = 0; b < 16; b++) {
+     barcode.append("ACGT".charAt(random.nextInt(4)));
+    }
+    if (usedBarcodes.add(barcode.toString())) {
+     barcodes.add(barcode.toString());
+    }
+   }
+   final File input = TestUtils.getTempReportFile("MergeDgeLarge", ".txt.gz");
+   try (PrintWriter w = new PrintWriter(IOUtil.openFileForWriting(input))) {
+    w.println("GENE\t" + String.join("\t", barcodes));
+    for (int g = 0; g < numGenes; g++) {
+     // Each input lacks every fourth gene, a different quarter for each input
+     if ((g + i) % 4 == 0) {
+      continue;
+     }
+     final String gene = String.format("GENE%03d", g);
+     final List<String> values = new ArrayList<>();
+     for (final String barcode : barcodes) {
+      final String value = Integer.toString(random.nextInt(100));
+      values.add(value);
+      expected.computeIfAbsent(barcode, k -> new TreeMap<>()).put(gene, value);
+     }
+     w.println(gene + "\t" + String.join("\t", values));
+    }
+   }
+   inputs.add(input);
+  }
+  final List<String> expectedRows = new ArrayList<>();
+  expectedRows.add("GENE\t" + String.join("\t", expected.keySet()));
+  for (int g = 0; g < numGenes; g++) {
+   final String gene = String.format("GENE%03d", g);
+   final List<String> row = new ArrayList<>();
+   row.add(gene);
+   for (final Map<String, String> byGene : expected.values()) {
+    row.add(byGene.getOrDefault(gene, "0"));
+   }
+   expectedRows.add(String.join("\t", row));
+  }
+  final MergeSplitDges clp = new MergeSplitDges();
+  clp.INPUT = inputs;
+  clp.OUTPUT = TestUtils.getTempReportFile("MergeDgeLarge.merged", ".txt.gz");
+  clp.NUM_THREADS = numThreads;
+  Assert.assertNull(clp.customCommandLineValidation());
+  Assert.assertEquals(clp.doWork(), 0);
+  // More than one 64 KiB BGZF block, and more than the 1 MiB the output buffers
+  Assert.assertTrue(expectedRows.stream().mapToInt(String::length).sum() > 1_000_000);
+  final List<String> rows = new ArrayList<>();
+  for (final String[] r : readDenseRows(clp.OUTPUT)) {
+   rows.add(String.join("\t", r));
+  }
+  Assert.assertEquals(rows, expectedRows);
+ }
+
+ @Test
+ public void testNumThreadsMustBePositive() {
+  final MergeSplitDges clp = new MergeSplitDges();
+  Assert.assertNull(clp.customCommandLineValidation());
+  clp.NUM_THREADS = 0;
+  Assert.assertNotNull(clp.customCommandLineValidation());
  }
 
  private List<String> mergeAndReadRows(final List<File> inputs) throws IOException {

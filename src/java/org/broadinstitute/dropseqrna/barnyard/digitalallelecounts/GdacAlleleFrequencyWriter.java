@@ -1,5 +1,6 @@
 package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.PrintStream;
 import java.text.DecimalFormat;
@@ -9,17 +10,28 @@ import java.util.List;
 
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.dropseqrna.utils.io.ErrorCheckingPrintStream;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
 
-import htsjdk.samtools.util.IOUtil;
 
 public class GdacAlleleFrequencyWriter {
 
 	private final DecimalFormat ratioFormat = new DecimalFormat("0.000");
+	// Size of the buffer between the PrintStream and the output file / compressor, in bytes (1 MiB).
+	private static final int OUTPUT_BUFFER_SIZE_BYTES = 1024 * 1024;
 	private final PrintStream out;
 	
 	
 	public GdacAlleleFrequencyWriter (File f) {
-		this.out = new ErrorCheckingPrintStream(IOUtil.openFileForWriting(f));
+		this(f, 1);
+	}
+	
+	/**
+	 * @param f the output.  If its name ends in .gz it is written as BGZF blocks, which any gzip reader can read and
+	 * which can be indexed to seek into the file.
+	 * @param numThreads the number of threads that compress the output: with 1 the calling thread does
+	 */
+	public GdacAlleleFrequencyWriter (File f, int numThreads) {
+		this.out = new ErrorCheckingPrintStream(new BufferedOutputStream(ParallelBgzfOutputStream.openFileForWriting(f, numThreads), OUTPUT_BUFFER_SIZE_BYTES));
 	}
 	
 	public void writeHeader () {		

@@ -28,7 +28,9 @@ import org.broadinstitute.barclay.argparser.Argument;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.barnyard.DigitalExpression;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
+import org.broadinstitute.dropseqrna.cmdline.CustomCommandLineValidationHelper;
 import org.broadinstitute.dropseqrna.utils.FileListParsingUtils;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
 import picard.cmdline.CommandLineProgram;
 import picard.cmdline.StandardOptionDefinitions;
 import picard.util.TabbedInputParser;
@@ -48,6 +50,10 @@ import java.util.stream.IntStream;
 public class MergeSplitDges
 extends CommandLineProgram {
     private final Log log = Log.getInstance(MergeSplitDges.class);
+
+    // Reused to assemble each output line, see writeLine()
+    private final StringBuilder row = new StringBuilder();
+    private char[] rowChars = new char[0];
 
     @Argument(shortName = StandardOptionDefinitions.INPUT_SHORT_NAME, doc = "The DGE files to merge. These must be " +
             "dense, tabular DGEs with gene rows in alphabetic order.")
@@ -72,6 +78,21 @@ extends CommandLineProgram {
             "thus the default is not to complain.")
     public DgeHeaderMerger.Stringency HEADER_STRINGENCY = DgeHeaderMerger.Stringency.NONE;
 
+    @Argument(doc = "The number of threads that compress the output when OUTPUT ends in .gz, at least 1.  With 1 the " +
+            "calling thread compresses.  The output is written as BGZF blocks, which any gzip reader can read, " +
+            "compressed by the codec selected with USE_JDK_DEFLATER: set it to true to compress with libdeflate, " +
+            "which is much faster than JDK zlib.", minValue = 1)
+    public int NUM_THREADS = 1;
+
+    @Override
+    protected String[] customCommandLineValidation() {
+        final List<String> errors = new ArrayList<>(1);
+        if (NUM_THREADS < 1) {
+            errors.add("NUM_THREADS must be at least 1, not " + NUM_THREADS);
+        }
+        return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), errors);
+    }
+
     @Override
     protected int doWork() {
         INPUT = FileListParsingUtils.expandFileList(INPUT);
@@ -89,7 +110,7 @@ extends CommandLineProgram {
             log.error("Must have the same number of INPUT and PREFIX parameters, or else no PREFIXes can be specified");
             return 1;
         }
-        BufferedWriter out = new BufferedWriter(new OutputStreamWriter(IOUtil.openFileForWriting(OUTPUT)));
+        BufferedWriter out = new BufferedWriter(new OutputStreamWriter(ParallelBgzfOutputStream.openFileForWriting(OUTPUT, NUM_THREADS)));
         if (OUTPUT_HEADER) {
             final DgeHeader mergedHeader = DgeHeaderMerger.mergeDgeHeaders(INPUT, Collections.EMPTY_LIST, HEADER_STRINGENCY);
             mergedHeader.addCommand(getCommandLine());
@@ -141,18 +162,24 @@ extends CommandLineProgram {
     }
 
     /**
-     * Write one line: the first field, then the values in the order given by outputToInput.  Fields are written
-     * one at a time, because joining a row of one field per cell into a single string first is expensive.
+     * Write one line: the first field, then the values in the order given by outputToInput.  The line is assembled in
+     * a reusable buffer and written with one call, because writing each field to the writer takes its lock twice per
+     * field, which was the main cost of this program once the fields stopped being joined into a String.
      */
     private void writeLine(final BufferedWriter out, final String first, final String[] values, final int[] outputToInput) {
+        row.setLength(0);
+        row.append(first);
+        for (final int k : outputToInput) {
+            row.append('\t').append(values[k]);
+        }
+        row.append(System.lineSeparator());
+        final int length = row.length();
+        if (rowChars.length < length) {
+            rowChars = new char[Math.max(length, rowChars.length * 2)];
+        }
+        row.getChars(0, length, rowChars, 0);
         try {
-            out.write(first);
-            for (final int k : outputToInput) {
-                // Joining the fields into one String first was the main cost of this program.
-                out.write('\t');
-                out.write(values[k]);
-            }
-            out.newLine();
+            out.write(rowChars, 0, length);
         } catch (final IOException e) {
             throw new RuntimeIOException("Error writing row: " + first, e);
         }
