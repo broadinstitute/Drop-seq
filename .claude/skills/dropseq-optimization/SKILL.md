@@ -17,6 +17,7 @@ Profile before coding (JFR `settings=profile` plus per-thread CPU, e.g. `jdk.Thr
 | BAM write (encode + deflate) | tool rewrites BAM, writer thread ~100% | codecs, batched writer: [bam-io](references/bam-io.md) |
 | VCF decode | scans whole VCF, touches genotypes | `ParallelVCFReader`: [vcf](references/vcf.md) |
 | Calling thread (per-record Java work) | one core at 100%, workers idle | move work to workers: [threading](references/threading-patterns.md) |
+| Text merge of big gzip reports (inflate + parse + gzip output) | output deflate dominates | libdeflate BGZF writer, read-ahead: [text-merge-playbook](references/text-merge-playbook.md) |
 | Sort / SortingCollection | sorting dominates | not solved by readers. First ask whether the sort is needed at all: [hotspots](references/hotspots-and-dropped.md) |
 
 Order that has paid off every time: (1) codec flags (no code), (2) wire the reader, (3) fix the writer, (4) move per-record work off the calling thread, (5) micro-optimize only what the profile shows. Threading before hot spots.
@@ -47,5 +48,6 @@ See [verification](references/verification.md): slicing, identity checks, test r
 - [bam-io](references/bam-io.md): parallel reader, codecs, BAM writers, ordered mapper, parallel gzip text output.
 - [vcf](references/vcf.md): `ParallelVCFReader`.
 - [threading-patterns](references/threading-patterns.md): consumer-side counting, shard-by-cell workers, reader/writer balance, memory, text read-ahead (`BatchedReadAheadIterator`).
+- [text-merge-playbook](references/text-merge-playbook.md): step-by-step recipe, results and verification for large sorted gzip text merges (`MergeUMIReadIntervals`); start here for the next merge tool.
 - [hotspots-and-dropped](references/hotspots-and-dropped.md): single-thread fixes that paid off, ideas tried and dropped, unbuilt ideas, Nextflow follow-ups.
 - [verification](references/verification.md)
