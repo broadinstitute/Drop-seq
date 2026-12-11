@@ -28,6 +28,7 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -52,12 +53,19 @@ import htsjdk.samtools.util.Interval;
 import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.OverlapDetector;
 import htsjdk.samtools.util.ProgressLogger;
+import htsjdk.variant.variantcontext.Genotype;
+import htsjdk.variant.variantcontext.GenotypeBuilder;
 import htsjdk.variant.variantcontext.VariantContext;
+import htsjdk.variant.variantcontext.VariantContextBuilder;
 import htsjdk.variant.variantcontext.writer.Options;
 import htsjdk.variant.variantcontext.writer.VariantContextWriter;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
 import htsjdk.variant.vcf.VCFFileReader;
+import htsjdk.variant.vcf.VCFFilterHeaderLine;
+import htsjdk.variant.vcf.VCFFormatHeaderLine;
 import htsjdk.variant.vcf.VCFHeader;
+import htsjdk.variant.vcf.VCFHeaderLine;
+import htsjdk.variant.vcf.VCFInfoHeaderLine;
 import picard.annotation.Gene;
 import picard.annotation.LocusFunction;
 import picard.cmdline.CommandLineProgram;
@@ -68,8 +76,9 @@ import picard.cmdline.CommandLineProgram;
                 + "(1) is not on an ignored chromosome, (2) is at a position where a read could be counted: some gene has all of its "
                 + "locus functions at that base in LOCUS_FUNCTION_LIST, (3) passes the diploid SNP quality filter, (4) passes the "
                 + "A/T C/G strand-flip filter when the header has no GQ, (5) is not monomorphic across all donors, and "
-                + "(6) has a sufficient genotype call rate across all donors (AssignCellsToSamples) or for at least one SAMPLE_FILE "
-                + "(GatherDigitalAlleleCounts).  The header is copied unchanged and records are not modified.  The parameters must "
+                + "(6) unless APPLY_CALL_RATE_FILTER is false, has a sufficient genotype call rate across all donors (AssignCellsToSamples) or for at least one SAMPLE_FILE "
+                + "(GatherDigitalAlleleCounts).  By default the header is copied unchanged and records are not modified; "
+                + "SLIM_RECORDS writes only the fields the two programs read.  The parameters must "
                 + "match the downstream runs; see the argument documentation.",
         oneLineSummary = "Filters a VCF to the records usable by GatherDigitalAlleleCounts and AssignCellsToSamples",
         programGroup = DropSeq.class)
@@ -107,6 +116,18 @@ public class PrefilterVcf extends CommandLineProgram {
 	@Argument(doc = "Optional file to write the table of how many records each rule rejected, the number kept, and the number read.  "
 			+ "The same table is logged.", optional = true)
 	public File REPORT;
+
+	@Argument(doc = "Write each kept record with only the fields GatherDigitalAlleleCounts and AssignCellsToSamples read: "
+			+ "CHROM, POS, ID, REF, ALT, FILTER=PASS, and per-donor GT and GQ.  QUAL, INFO and all other FORMAT fields are "
+			+ "dropped, and the header keeps only the GT and GQ FORMAT lines.  The output is smaller and the downstream programs decode it faster.")
+	public boolean SLIM_RECORDS = false;
+
+	@Argument(doc = "Apply the genotype call rate rule (GQ_THRESHOLD and FRACTION_SAMPLES_PASSING).  Set to false, without SAMPLE_FILE, to make "
+			+ "a VCF that does not depend on any donor list, so it can be reused for many experiments with the same IGNORED_CHROMOSOMES, "
+			+ "LOCUS_FUNCTION_LIST and annotation.  GatherDigitalAlleleCounts and AssignCellsToSamples still apply their own call rate filter, "
+			+ "so their output is unchanged; the file keeps a few percent more records.  GQ_THRESHOLD and FRACTION_SAMPLES_PASSING then have no effect, "
+			+ "except that GQ_THRESHOLD of -1 (or a header without GQ) still turns on the strand-flip rule.")
+	public boolean APPLY_CALL_RATE_FILTER = true;
 
 	@Argument(doc = "The number of threads used to read and decode the input.")
 	public int NUM_THREADS = 1;
@@ -155,7 +176,7 @@ public class PrefilterVcf extends CommandLineProgram {
 					SampleAssignmentVCFUtils.getVCFSamples(header, f), log));
 
 		final OverlapDetector<Gene> genes = getGenes(header.getSequenceDictionary());
-		filter(header, gq, allDonors, donorSets, genes);
+		filter(SLIM_RECORDS ? slimHeader(header) : header, gq, allDonors, donorSets, genes);
 		return 0;
 	}
 
@@ -182,6 +203,44 @@ public class PrefilterVcf extends CommandLineProgram {
 			throw new IllegalArgumentException("The annotation has no genes on the contigs of the VCF (for example chr1 vs 1): "
 					+ "every record would be dropped.");
 		return genes;
+	}
+
+	/**
+	 * The header for slim records: the input's meta lines without the INFO lines, the FILTER lines other than PASS, and
+	 * the FORMAT lines other than GT and GQ.  A GQ line is not added if the input has none, so the downstream programs
+	 * still turn GQ_THRESHOLD off exactly as they would for the input.
+	 */
+	static VCFHeader slimHeader(final VCFHeader header) {
+		final Set<VCFHeaderLine> lines = new LinkedHashSet<>();
+		for (final VCFHeaderLine line : header.getMetaDataInInputOrder()) {
+			if (line instanceof VCFInfoHeaderLine)
+				continue;
+			if (line instanceof VCFFilterHeaderLine && !"PASS".equals(((VCFFilterHeaderLine) line).getID()))
+				continue;
+			if (line instanceof VCFFormatHeaderLine) {
+				final String id = ((VCFFormatHeaderLine) line).getID();
+				if (!"GT".equals(id) && !"GQ".equals(id))
+					continue;
+			}
+			lines.add(line);
+		}
+		// getGenotypeSamples is the order of the genotype columns; getSampleNamesInOrder is sorted by name.
+		final VCFHeader slim = new VCFHeader(lines, header.getGenotypeSamples());
+		slim.setSequenceDictionary(header.getSequenceDictionary());
+		return slim;
+	}
+
+	/** The record with only CHROM, POS, ID, REF, ALT, FILTER=PASS and each genotype's alleles, phasing and GQ. */
+	static VariantContext slim(final VariantContext vc) {
+		final List<Genotype> genotypes = new ArrayList<>(vc.getNSamples());
+		for (final Genotype g : vc.getGenotypes()) {
+			final GenotypeBuilder gb = new GenotypeBuilder(g.getSampleName(), g.getAlleles()).phased(g.isPhased());
+			if (g.hasGQ())
+				gb.GQ(g.getGQ());
+			genotypes.add(gb.make());
+		}
+		return new VariantContextBuilder(vc).log10PError(VariantContext.NO_LOG10_PERROR).passFilters()
+				.attributes(Collections.emptyMap()).genotypes(genotypes).make();
 	}
 
 	private void filter(final VCFHeader header, final int gq, final List<String> allDonors, final List<List<String>> donorSets,
@@ -241,12 +300,12 @@ public class PrefilterVcf extends CommandLineProgram {
 					rejectedMonomorphic++;
 					continue;
 				}
-				// Rule 6: call rate, at either donor level.
-				if (allDonorsCallRate.filterOut(vc) && !passesDonorSet(vc, setCallRate, setMonomorphic)) {
+				// Rule 6: call rate, at either donor level (skipped when APPLY_CALL_RATE_FILTER is false).
+				if (APPLY_CALL_RATE_FILTER && allDonorsCallRate.filterOut(vc) && !passesDonorSet(vc, setCallRate, setMonomorphic)) {
 					rejectedCallRate++;
 					continue;
 				}
-				writer.add(vc);
+				writer.add(SLIM_RECORDS ? slim(vc) : vc);
 				recordsKept++;
 			}
 		}
