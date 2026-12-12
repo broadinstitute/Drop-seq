@@ -23,6 +23,8 @@
  */
 package org.broadinstitute.dropseqrna.utils.io;
 
+import com.google.common.collect.PeekingIterator;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -47,7 +49,7 @@ import java.util.function.Function;
  * @param <S> type of the source items
  * @param <T> type of the items delivered
  */
-public class BatchedReadAheadIterator<S, T> implements Iterator<T> {
+public class BatchedReadAheadIterator<S, T> implements PeekingIterator<T> {
     private final Iterator<S> source;
     private final Function<S, T> mapper;
     private final Executor executor;
@@ -86,6 +88,7 @@ public class BatchedReadAheadIterator<S, T> implements Iterator<T> {
     }
 
     /** @return the item that {@link #next()} will return, without consuming it */
+    @Override
     public T peek() {
         if (next == null) {
             throw new NoSuchElementException();
@@ -98,6 +101,11 @@ public class BatchedReadAheadIterator<S, T> implements Iterator<T> {
         final T ret = peek();
         advance();
         return ret;
+    }
+
+    @Override
+    public void remove() {
+        throw new UnsupportedOperationException();
     }
 
     private void requestBatch() {

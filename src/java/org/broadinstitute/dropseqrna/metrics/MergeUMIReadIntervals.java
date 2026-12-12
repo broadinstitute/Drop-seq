@@ -23,8 +23,6 @@
  */
 package org.broadinstitute.dropseqrna.metrics;
 
-import com.google.common.collect.Iterators;
-import htsjdk.samtools.util.CloserUtil;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.ProgressLogger;
@@ -36,11 +34,13 @@ import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.dropseqrna.cmdline.CustomCommandLineValidationHelper;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
 import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
-import org.broadinstitute.dropseqrna.utils.io.BatchedReadAheadIterator;
+import org.broadinstitute.dropseqrna.utils.io.ReadAheadTextFile;
+import org.broadinstitute.dropseqrna.utils.io.ReaderThreads;
+import org.broadinstitute.dropseqrna.utils.io.RunMergingIterator;
+import org.broadinstitute.dropseqrna.utils.io.TabDelimitedLine;
 import picard.cmdline.CommandLineProgram;
 import picard.cmdline.StandardOptionDefinitions;
 
-import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
 import java.io.IOException;
@@ -48,12 +48,9 @@ import java.io.OutputStreamWriter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.Iterator;
 import java.util.List;
-import java.util.PriorityQueue;
 import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @CommandLineProgramProperties(summary = "Merges output of GatherUMIReadIntervals.  It is assumed that there is no " +
@@ -118,42 +115,36 @@ public class MergeUMIReadIntervals
         final int writerThreads = WRITER_THREADS != null ? WRITER_THREADS : NUM_THREADS - readerThreads;
         log.info("Using " + readerThreads + " reader threads and " + writerThreads + " writer threads.");
         // With no reader threads, the calling thread does the reading
-        final ExecutorService readerPool = readerThreads == 0 ? null : Executors.newFixedThreadPool(readerThreads, r -> {
-            final Thread thread = new Thread(r, "MergeUMIReadIntervals-reader");
-            thread.setDaemon(true);
-            return thread;
-        });
-        final Executor readExecutor = readerPool == null ? Runnable::run : readerPool;
-        final List<Input> inputs = INPUT.stream().map(f -> new Input(f, readExecutor)).collect(Collectors.toList());
+        final ReaderThreads readExecutor = new ReaderThreads(readerThreads, "MergeUMIReadIntervals-reader");
+        // The position of the cell barcode column is found from each file's header line
+        final List<ReadAheadTextFile<CellLine>> inputs = INPUT.stream().map(file -> new ReadAheadTextFile<>(file, header -> {
+            final int cellBarcodeColumn = TabDelimitedLine.columnIndex(header, GatherUMIReadIntervals.UmiReadInterval.CELL_BARCODE_HEADER, file);
+            return line -> new CellLine(TabDelimitedLine.field(line, cellBarcodeColumn), line);
+        }, readExecutor)).collect(Collectors.toList());
         final BufferedWriter out = new BufferedWriter(new OutputStreamWriter(
                 ParallelBgzfOutputStream.openFileForWriting(OUTPUT, writerThreads)));
         GatherUMIReadIntervals.writePerUMIStatsHeader(out);
         final ProgressLogger prog = new ProgressLogger(log);
-        // The inputs are ordered by cell barcode, so all the rows of a cell are consecutive.  Order the inputs by the
-        // cell barcode of their next row, and write all rows of that cell from the first input before reordering.
-        final PriorityQueue<Input> queue = new PriorityQueue<>(Comparator.comparing((Input i) -> i.lines.peek().cellBarcode));
-        inputs.stream().filter(i -> i.lines.hasNext()).forEach(queue::add);
+        // The inputs are ordered by cell barcode, so all the rows of a cell are consecutive.  Merge by cell barcode:
+        // all rows of a cell are written from one input before the next, in input order if a cell is in several.
+        final RunMergingIterator<CellLine> merged = new RunMergingIterator<>(inputs, Comparator.comparing((CellLine line) -> line.cellBarcode));
         try {
-            while (!queue.isEmpty()) {
-                final Input input = queue.poll();
-                final String cellBarcode = input.lines.peek().cellBarcode;
-                prog.record(cellBarcode, 0);
-                do {
-                    out.write(input.lines.next().line);
-                    out.newLine();
-                } while (input.lines.hasNext() && input.lines.peek().cellBarcode.equals(cellBarcode));
-                if (input.lines.hasNext()) {
-                    queue.add(input);
+            String previousCellBarcode = null;
+            while (merged.hasNext()) {
+                final CellLine line = merged.next();
+                if (!line.cellBarcode.equals(previousCellBarcode)) {
+                    prog.record(line.cellBarcode, 0);
+                    previousCellBarcode = line.cellBarcode;
                 }
+                out.write(line.line);
+                out.newLine();
             }
             out.close();
         } catch (IOException e) {
             throw new RuntimeIOException(e);
         }
-        if (readerPool != null) {
-            readerPool.shutdownNow();
-        }
-        inputs.forEach(Input::close);
+        readExecutor.close();
+        merged.close();
         if (DELETE_INPUTS) {
             final List<String> couldNotBeDeleted = INPUT.stream().filter(f -> !f.delete()).map(File::getAbsolutePath).collect(Collectors.toList());
             if (!couldNotBeDeleted.isEmpty()) {
@@ -171,52 +162,6 @@ public class MergeUMIReadIntervals
         private CellLine(final String cellBarcode, final String line) {
             this.cellBarcode = cellBarcode;
             this.line = line;
-        }
-    }
-
-    /**
-     * An input file.  The position of the cell barcode column is found from the header line.  Lines are read ahead
-     * on the executor.  The merge consumes one file at a time, so a deep read-ahead is what keeps the other files'
-     * readers busy.
-     */
-    private static class Input {
-        private static final int BATCH_SIZE = 2000;
-        private static final int READ_AHEAD_BATCHES = 8;
-
-        private final BufferedReader reader;
-        private final BatchedReadAheadIterator<String, CellLine> lines;
-
-        private Input(final File file, final Executor executor) {
-            reader = IOUtil.openFileForBufferedReading(file);
-            // BufferedReader.lines() reports I/O errors as UncheckedIOException
-            final Iterator<String> allLines = reader.lines().iterator();
-            if (!allLines.hasNext()) {
-                throw new RuntimeIOException("No header found in " + file.getAbsolutePath());
-            }
-            final int cellBarcodeColumn = Arrays.asList(allLines.next().split("\\t", -1)).indexOf(GatherUMIReadIntervals.UmiReadInterval.CELL_BARCODE_HEADER);
-            if (cellBarcodeColumn < 0) {
-                throw new RuntimeIOException("No " + GatherUMIReadIntervals.UmiReadInterval.CELL_BARCODE_HEADER +
-                        " column in " + file.getAbsolutePath());
-            }
-            final Iterator<String> dataLines = Iterators.filter(allLines, line -> !line.isEmpty());
-            lines = new BatchedReadAheadIterator<>(dataLines, line -> new CellLine(getField(line, cellBarcodeColumn, file), line),
-                    executor, BATCH_SIZE, READ_AHEAD_BATCHES);
-        }
-
-        private static String getField(final String line, final int column, final File file) {
-            int start = 0;
-            for (int i = 0; i < column; i++) {
-                start = line.indexOf('\t', start) + 1;
-                if (start == 0) {
-                    throw new RuntimeIOException("Too few columns in line of " + file.getAbsolutePath() + ": " + line);
-                }
-            }
-            final int end = line.indexOf('\t', start);
-            return end < 0 ? line.substring(start) : line.substring(start, end);
-        }
-
-        private void close() {
-            CloserUtil.close(reader);
         }
     }
 }
