@@ -33,9 +33,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import htsjdk.samtools.util.*;
@@ -62,6 +64,7 @@ import org.broadinstitute.dropseqrna.utils.FileUtils;
 import org.broadinstitute.dropseqrna.utils.GroupingIterator;
 import org.broadinstitute.dropseqrna.utils.IntervalTagComparator;
 import org.broadinstitute.dropseqrna.utils.ObjectCounter;
+import org.broadinstitute.dropseqrna.utils.RoundRobinBatchExecutor;
 import org.broadinstitute.dropseqrna.utils.SamHeaderUtil;
 import org.broadinstitute.dropseqrna.utils.SamWriterSink;
 import org.broadinstitute.dropseqrna.utils.VCFUtils;
@@ -223,6 +226,15 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 			+ DEFAULT_MAX_BAM_DECODE_THREADS + ".  The VCF is scanned before the BAM records are read, so these threads are not taken from NUM_THREADS.", optional = true)
 	public Integer BAM_DECODE_THREADS;
 
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that add the SNPs' likelihoods to the cells, at least 1.  With 1 this is done on the main thread.  "
+			+ "With more, each thread gathers the likelihoods of every WALK_THREADS-th batch of SNPs and the results are added up at the end.  "
+			+ "Not used when VERBOSE_OUTPUT is set, because that output reads the same pileups on the main thread.")
+	public int WALK_THREADS = 1;
+
+	// SNPs (with their pileups) handed to a walk thread at a time.
+	private static final int WALK_BATCH_SNPS = 256;
+
 	// One aligned BAM stops gaining beyond about 2 reader threads.
 	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
 
@@ -300,6 +312,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		// Walk the VCF and the BAM together.  The walk usually stops before the end of the VCF (when the BAM runs out),
 		// so the try-with-resources closes the reader, which also stops its decoding threads.
 		// One record per position, same selection as the SNP intervals, so both passes use the same record.
+		final LikelihoodAdder likelihoodAdder = new LikelihoodAdder(likelihoodCollection, verboseWriter != null);
 		try (final PeekableIterator<VariantContext> vcfIterator = SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(
 				this.VCF.toPath(), vcfSamples, this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
 				IGNORED_CHROMOSOMES, this.NUM_THREADS, log)) {
@@ -326,7 +339,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 					if (vcfWriter != null)
 						vcfWriter.add(vc);
 					pileUpsSingleSNP = sampleGenotypeIterator.next();
-					likelihoodCollection = processSNP(vc, pileUpsSingleSNP, likelihoodCollection, ADD_MISSING_VALUES);
+					likelihoodAdder.add(vc, pileUpsSingleSNP);
 					if (verboseWriter != null) {
 						writeVerboseOutput(vc, pileUpsSingleSNP, answerKey, vcfSamples, contaminationMap, variantMinorAlleleFrequency, verboseWriter);
 					}
@@ -340,6 +353,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 				}
 			}
 		}
+		likelihoodAdder.finish();
 		log.info("Processed [" + counter.BOTH + "] SNPs in BAM + VCF");
 
 		if (counter.SAMPLE_GENE_ITER != counter.BOTH)
@@ -1081,6 +1095,8 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		if (NUM_THREADS < 1)
 			list.add("NUM_THREADS must be at least 1.");
+		if (WALK_THREADS < 1)
+			list.add("WALK_THREADS must be at least 1.");
 		if (BAM_DECODE_THREADS != null && BAM_DECODE_THREADS < 1)
 			list.add("BAM_DECODE_THREADS must be at least 1.");
 
@@ -1092,4 +1108,67 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}
 
+
+	/**
+	 * Adds the likelihoods of each SNP to the cells.  With one thread this is done at once, into the collection given.  With more,
+	 * the SNPs are cut into batches that walk threads add to partial collections of their own, and {@link #finish} adds the
+	 * partials into the collection given.
+	 */
+	private class LikelihoodAdder {
+		// A SNP and the pileups of the cells at it, waiting for a walk thread.
+		private record SnpPileups(VariantContext vc, List<SampleGenotypeProbabilities> pileups) { }
+
+		private final CellCollectionSampleLikelihoodCollection likelihoodCollection;
+		private final List<CellCollectionSampleLikelihoodCollection> partials = new ArrayList<>();
+		private final RoundRobinBatchExecutor<List<SnpPileups>> executor;
+		// The order the cells are first seen sets the order of the output rows.
+		private final Set<String> cellsInOrder = new LinkedHashSet<>();
+		private List<SnpPileups> batch = new ArrayList<>();
+
+		LikelihoodAdder(final CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean verboseOutput) {
+			this.likelihoodCollection = likelihoodCollection;
+			int walkThreads = WALK_THREADS;
+			if (walkThreads > 1 && verboseOutput) {
+				log.warn("WALK_THREADS is ignored when VERBOSE_OUTPUT is set.");
+				walkThreads = 1;
+			}
+			log.info("Adding likelihoods on " + walkThreads + " thread(s)");
+			if (walkThreads == 1) {
+				this.executor = null;
+				return;
+			}
+			final List<Consumer<List<SnpPileups>>> workers = new ArrayList<>();
+			for (int i = 0; i < walkThreads; i++) {
+				final CellCollectionSampleLikelihoodCollection partial = likelihoodCollection.newEmptyPartial();
+				this.partials.add(partial);
+				workers.add(snps -> snps.forEach(snp -> processSNP(snp.vc(), snp.pileups(), partial, ADD_MISSING_VALUES)));
+			}
+			this.executor = new RoundRobinBatchExecutor<>(workers, "AssignCellsWalk");
+		}
+
+		void add(final VariantContext vc, final List<SampleGenotypeProbabilities> pileups) {
+			if (this.executor == null) {
+				processSNP(vc, pileups, this.likelihoodCollection, ADD_MISSING_VALUES);
+				return;
+			}
+			// The walk threads read the genotypes, so they must not be decoded lazily by one of them.
+			vc.getGenotypes();
+			pileups.forEach(p -> this.cellsInOrder.add(p.getCell()));
+			this.batch.add(new SnpPileups(vc, pileups));
+			if (this.batch.size() == WALK_BATCH_SNPS) {
+				this.executor.submit(this.batch);
+				this.batch = new ArrayList<>();
+			}
+		}
+
+		/** Wait for the walk threads and add what they gathered into the collection. */
+		void finish() {
+			if (this.executor == null)
+				return;
+			if (!this.batch.isEmpty())
+				this.executor.submit(this.batch);
+			this.executor.close();
+			this.likelihoodCollection.addPartials(this.partials, this.cellsInOrder);
+		}
+	}
 }

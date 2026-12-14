@@ -196,9 +196,22 @@ public class AssignCellsToSamplesTest {
 			Assert.assertTrue(TestUtils.testFilesSame(runEndToEnd(1).VCF_OUTPUT, assigner.VCF_OUTPUT));
 	}
 
+	// The likelihoods are added on several walk threads and merged at the end.  The test data fits in one batch of SNPs, so only one
+	// thread has data and the sums are exact.
+	@Test
+	public void testEndToEndWalkThreads() {
+		AssignCellsToSamples assigner = runEndToEnd(4, 3, false);
+		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, assigner.OUTPUT));
+	}
+
 	private AssignCellsToSamples runEndToEnd(final int numThreads) {
+		return runEndToEnd(numThreads, 1, true);
+	}
+
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int walkThreads, final boolean verbose) {
 		AssignCellsToSamples assigner = new AssignCellsToSamples();
 		assigner.NUM_THREADS = numThreads;
+		assigner.WALK_THREADS = walkThreads;
 		assigner.GQ_THRESHOLD=30;
 		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.INPUT_BAM));
 		assigner.VCF = new PicardHtsPath(this.VCFC);
@@ -206,8 +219,10 @@ public class AssignCellsToSamplesTest {
 		assigner.OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
 		assigner.VCF_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".vcf", "idx");
 		assigner.BAM_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".informative.bam");
-		assigner.VERBOSE_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
-		assigner.VERBOSE_BEST_DONOR_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".best_verbose.gz");
+		if (verbose) {
+			assigner.VERBOSE_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
+			assigner.VERBOSE_BEST_DONOR_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".best_verbose.gz");
+		}
 		Assert.assertEquals(assigner.doWork(), 0);
 		return assigner;
 	}
