@@ -113,6 +113,44 @@ public class CellCollectionSampleLikelihoodCollection {
 		this.sampleIndexMap=ImmutableMap.copyOf(sampleIndexMap);				
 	}
 	
+	// An empty collection with the same settings and donors, for a worker that gathers part of the data.
+	private CellCollectionSampleLikelihoodCollection(final CellCollectionSampleLikelihoodCollection template) {
+		this.map = new HashMap<>();
+		this.fixedGenotypeErrorRate = template.fixedGenotypeErrorRate;
+		this.maximumObservationProbability = template.maximumObservationProbability;
+		this.variantMinorAlleleFrequency = template.variantMinorAlleleFrequency;
+		this.cellContaminationMap = template.cellContaminationMap;
+		this.sampleIndexMap = template.sampleIndexMap;
+	}
+
+	/**
+	 * @return an empty collection with the same settings and donors as this one.  The contamination and allele frequency
+	 * maps are shared, and only read.
+	 */
+	CellCollectionSampleLikelihoodCollection newEmptyPartial() {
+		return new CellCollectionSampleLikelihoodCollection(this);
+	}
+
+	/**
+	 * Adds the data gathered by partial collections (made by {@link #newEmptyPartial}) into this collection, which should be empty.
+	 * Each cell's data is added in the order of the partials, so the result only depends on that order.
+	 *
+	 * @param partials the collections to add
+	 * @param cellsInOrder every cell of the partials, in the order the cells were first seen.  The cells of this collection
+	 * are added in this order, which sets the order of {@link #getCellBarcodes()}.
+	 */
+	void addPartials(final List<CellCollectionSampleLikelihoodCollection> partials, final Collection<String> cellsInOrder) {
+		for (final String cellBarcode : cellsInOrder) {
+			final CellSampleLikelihoodCollection merged = buildCellSampleLikelihoodCollection(cellBarcode);
+			for (final CellCollectionSampleLikelihoodCollection partial : partials) {
+				final CellSampleLikelihoodCollection c = partial.map.get(cellBarcode);
+				if (c != null)
+					merged.add(c);
+			}
+			this.map.put(cellBarcode, merged);
+		}
+	}
+
 	/**
 	 * If a contamination score was set for this cell, return it, else return null
 	 * @param cellBarcode The cell barcode to query.

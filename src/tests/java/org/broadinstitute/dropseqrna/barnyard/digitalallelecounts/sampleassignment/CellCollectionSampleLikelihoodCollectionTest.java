@@ -289,6 +289,58 @@ public class CellCollectionSampleLikelihoodCollectionTest {
 		}
 	}
 
+	/**
+	 * SNPs added to several partial collections, in turn, and then added together give the same cells, in the same order,
+	 * as adding all of them to one collection.  The sums are made in a different order, so they are only close.
+	 */
+	@Test
+	public void testAddPartialsMatchesSingleCollection() {
+		final List<String> barcodes = Arrays.asList("ATCAGGGACAGA", "TTGCCTTACGCG");
+		final List<List<SampleGenotypeProbabilities>> pileupsBySnp = new ArrayList<>(pileupsBySnp(barcodes).values());
+		final List<String> donors = Arrays.asList("d1", "d2", "d3");
+		final Allele ref = Allele.create("A", true);
+		final Allele alt = Allele.create("G", false);
+		final VariantContext vc = new VariantContextBuilder("test", "1", 100, 100, Arrays.asList(ref, alt)).genotypes(
+				new GenotypeBuilder("d1", Arrays.asList(ref, ref)).GQ(99).make(),
+				new GenotypeBuilder("d2", Arrays.asList(ref, alt)).GQ(99).make(),
+				new GenotypeBuilder("d3", Arrays.asList(Allele.NO_CALL, Allele.NO_CALL)).make()).make();
+
+		final CellCollectionSampleLikelihoodCollection expected = new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+		final CellCollectionSampleLikelihoodCollection actual = new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+		final List<CellCollectionSampleLikelihoodCollection> partials = new ArrayList<>();
+		for (int i = 0; i < 3; i++)
+			partials.add(actual.newEmptyPartial());
+		final Set<String> cellsInOrder = new LinkedHashSet<>();
+		for (int i = 0; i < pileupsBySnp.size(); i++) {
+			expected.addSnp(pileupsBySnp.get(i), vc, 0, true);
+			partials.get(i % partials.size()).addSnp(pileupsBySnp.get(i), vc, 0, true);
+			pileupsBySnp.get(i).forEach(p -> cellsInOrder.add(p.getCell()));
+		}
+		actual.addPartials(partials, cellsInOrder);
+
+		Assert.assertEquals(new ArrayList<>(actual.getCellBarcodes()), new ArrayList<>(expected.getCellBarcodes()));
+		Assert.assertEquals(actual.getCellBarcodes().size(), barcodes.size());
+		for (final String cell : expected.getCellBarcodes()) {
+			final CellSampleLikelihoodCollection e = expected.getLikelihoodCollection(cell);
+			final CellSampleLikelihoodCollection a = actual.getLikelihoodCollection(cell);
+			Assert.assertEquals(a.getNumSNPs(), e.getNumSNPs());
+			Assert.assertEquals(a.getNumUMIs(), e.getNumUMIs());
+			Assert.assertEquals(a.getGlobalPenaltyScore(), e.getGlobalPenaltyScore(), 1e-9);
+			for (final String donor : donors)
+				Assert.assertEquals(a.getLoglikelihood(donor), e.getLoglikelihood(donor), 1e-9);
+		}
+	}
+
+	private Map<Interval, List<SampleGenotypeProbabilities>> pileupsBySnp(final List<String> barcodes) {
+		final Map<Interval, List<SampleGenotypeProbabilities>> result = new LinkedHashMap<>();
+		final SampleGenotypeProbabilitiesIterator iter = prepIterFromFile(barcodes, 1);
+		while (iter.hasNext()) {
+			final SampleGenotypeProbabilities p = iter.next();
+			result.computeIfAbsent(p.getSNPInterval(), i -> new ArrayList<>()).add(p);
+		}
+		return result;
+	}
+
 	private SampleGenotypeProbabilitiesIterator prepIterFromFile (final List<String> barcodes, final int editDistance) {
 		IntervalList snpIntervals = IntervalList.fromFile(snpIntervalsFile);
 		
