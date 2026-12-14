@@ -624,9 +624,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	 */
 	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
 			CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean addMissingValues) {
-		final Set<String> sampleNames = vc.getSampleNames();
-		Iterator<Genotype> gi = vc.getGenotypes().iterator();
-		GenotypeGQFilter gf = new GenotypeGQFilter(gi, this.GQ_THRESHOLD);
+		final int numSamples = vc.getNSamples();
 		char refAlleleBase = StringUtil.byteToChar(vc.getReference().getBases()[0]);
 
 		// Primitive implementation of grouping together the samples that have the same pair of alleles for this SNP.
@@ -639,13 +637,28 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		// encountered for this SNP.
 
 		// Capture one Genotype object for each distinct pair of alleles, and get the list of
-		// sample names for each distinct pair of alleles.
-		for (final Genotype g: gf) {
+		// sample names for each distinct pair of alleles.  The same pass counts the genotypes of each type, and
+		// collects the donors without a usable genotype at this SNP, which are the same for every cell.
+		int refCount = 0;
+		int hetCount = 0;
+		int altCount = 0;
+		final List<String> samplesNotObserved = new ArrayList<>();
+		for (final Genotype g: vc.getGenotypes()) {
+			if (GenotypeGQFilter.filterOut(g, this.GQ_THRESHOLD, true)) {
+				samplesNotObserved.add(g.getSampleName());
+				continue;
+			}
+			switch (g.getType()) {
+				case HOM_REF -> refCount++;
+				case HET -> hetCount++;
+				case HOM_VAR -> altCount++;
+				default -> { }
+			}
 			final int compactAlleleRep = getAllelesToGroupBy(g);
 			if (prototypeGenotypeForAllelePair[compactAlleleRep] == null) {
 				prototypeGenotypeForAllelePair[compactAlleleRep] = g;
 				if (samplesForAllelePair[compactAlleleRep] == null) {
-					samplesForAllelePair[compactAlleleRep] = new ArrayList<>(sampleNames.size());
+					samplesForAllelePair[compactAlleleRep] = new ArrayList<>(numSamples);
 				} else {
 					samplesForAllelePair[compactAlleleRep].clear();
 				}
@@ -680,15 +693,14 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		}
 
-		CloserUtil.close(gf);
-
 		// update number of SNPs and umis observed once per SNP in the VCF.
 		for (SampleGenotypeProbabilities p : sgpList)
 			likelihoodCollection.updateNumObservations(p);
 
 		// calculate the global penalty score. Optionally apply this score to donor likelihoods for a cell/snp where the donor
 		// does not have a genotype set.
-		likelihoodCollection = calculateMissingLikelihoodOptionallyApply(vc, sgpList, likelihoodCollection, addMissingValues);
+		likelihoodCollection = calculateMissingLikelihoodOptionallyApply(vc, sgpList, refCount, hetCount, altCount, samplesNotObserved,
+				likelihoodCollection, addMissingValues);
 		return likelihoodCollection;
 
 	}
@@ -703,7 +715,10 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	 * 
 	 * @param vc                   The current SNP from the VCF
 	 * @param sgpList              The list of SNP pileups objects - one per cell.
-	 * @param sampleNames          The original set of samples to process from the VCF.
+	 * @param refCount             The number of donors with a valid homozygous reference genotype at this SNP.
+	 * @param hetCount             The number of donors with a valid heterozygous genotype at this SNP.
+	 * @param altCount             The number of donors with a valid homozygous alternate genotype at this SNP.
+	 * @param samplesNotObserved   The donors that do not have a valid genotype at this SNP.
 	 * @param likelihoodCollection The set of likelihood scores that are iteratively computed. This object will be updated
 	 *                             and returned.
 	 * @param applyToMissingDonors Set to true to assign the population wide likelihood score to all donors that don't have
@@ -711,10 +726,11 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	 * @return The updated likelihood scores and other tracking metrics across snps / donors / cells.s
 	 */
 	CellCollectionSampleLikelihoodCollection calculateMissingLikelihoodOptionallyApply(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
+			final int refCount, final int hetCount, final int altCount, final Collection<String> samplesNotObserved,
 			final CellCollectionSampleLikelihoodCollection likelihoodCollection, boolean applyToMissingDonors) {
 
-		// this class simplifies out a lot of code that was here.
-		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, this.GQ_THRESHOLD);
+		final char refAllele = StringUtil.byteToChar(vc.getReference().getBases()[0]);
+		final char altAllele = CellAssignmentUtils.getAltAllele(vc);
 		Double genotypeProbability = null;
 
 		/*
@@ -723,13 +739,10 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		 * genotypeProbability=LikelihoodUtils.getInstance().phredScoreToErrorProbability(Double.valueOf(meanGQ).byteValue()); }
 		 */
 
-		// The donors without a genotype at this SNP are the same for every cell, so compute them once.
-		final Collection<String> samplesNotObserved = applyToMissingDonors ? gm.getSamplesNotObserved() : null;
-
 		// for each cell, update the samples where we have no genotype assigned for this variant.
 		for (SampleGenotypeProbabilities p : sgpList) {
-			double globalPenaltyLogLikelihood = likelihoodCollection.getMissingLikelihood(p, gm.getRefAllele(), gm.getAltAllele(), gm.getRefCount(),
-					gm.getHetCount(), gm.getAltCount(), genotypeProbability);
+			double globalPenaltyLogLikelihood = likelihoodCollection.getMissingLikelihood(p, refAllele, altAllele, refCount,
+					hetCount, altCount, genotypeProbability);
 			likelihoodCollection.incrementGlobalPenaltyAllDonors(p, globalPenaltyLogLikelihood);
 			if (applyToMissingDonors)
 				likelihoodCollection.applyMissingLikelihoodToDonors(p, globalPenaltyLogLikelihood, samplesNotObserved);
