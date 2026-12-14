@@ -218,7 +218,8 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 			+ "testing new data sets.  Setting this makes the program slower, as it then sorts all reads instead of only the reads that overlap a SNP.")
 	public Integer TRANSCRIBED_SNP_FAIL_FAST_THRESHOLD=-1;
 
-	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is also written on its own thread.  With 1, everything runs on the main thread as before.  Up to 2 of these threads also read and decode the input BAM.")
+	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is written by several threads (if it is a .vcf.gz) or on its own thread, "
+			+ "and from 4 threads the SNP likelihoods are added to the cells on NUM_THREADS / 2 more threads.  With 1, everything runs on the main thread as before.  Up to 2 of these threads also read and decode the input BAM.")
 	public int NUM_THREADS = 1;
 
 	@Hidden
@@ -227,13 +228,13 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	public Integer BAM_DECODE_THREADS;
 
 	@Hidden
-	@Argument(doc = "For tuning: the number of threads that add the SNPs' likelihoods to the cells, at least 1.  With 1 this is done on the main thread.  "
-			+ "With more, each thread gathers the likelihoods of every WALK_THREADS-th batch of SNPs and the results are added up at the end.  "
-			+ "Not used when VERBOSE_OUTPUT is set, because that output reads the same pileups on the main thread.")
-	public int WALK_THREADS = 1;
+	@Argument(doc = "For tuning: the number of threads that add the SNPs' likelihoods to the cells, at least 1.  By default this is 1 if NUM_THREADS is below 4, "
+			+ "else NUM_THREADS / 2.  With 1 this is done on the main thread.  With more, each thread gathers the likelihoods of every n-th batch of SNPs "
+			+ "and the results are added up at the end.  Not used when VERBOSE_OUTPUT is set, because that output reads the same pileups on the main thread.", optional = true)
+	public Integer LIKELIHOOD_THREADS;
 
-	// SNPs (with their pileups) handed to a walk thread at a time.
-	private static final int WALK_BATCH_SNPS = 256;
+	// SNPs (with their pileups) handed to a likelihood thread at a time.
+	private static final int LIKELIHOOD_BATCH_SNPS = 256;
 
 	// One aligned BAM stops gaining beyond about 2 reader threads.
 	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
@@ -759,6 +760,12 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		return cmp;
 	}
 
+	int getLikelihoodThreads() {
+		if (this.LIKELIHOOD_THREADS != null)
+			return this.LIKELIHOOD_THREADS;
+		return this.NUM_THREADS < 4 ? 1 : this.NUM_THREADS / 2;
+	}
+
 	private int getBamDecodeThreads() {
 		if (this.BAM_DECODE_THREADS != null)
 			return this.BAM_DECODE_THREADS;
@@ -1095,8 +1102,8 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		if (NUM_THREADS < 1)
 			list.add("NUM_THREADS must be at least 1.");
-		if (WALK_THREADS < 1)
-			list.add("WALK_THREADS must be at least 1.");
+		if (LIKELIHOOD_THREADS != null && LIKELIHOOD_THREADS < 1)
+			list.add("LIKELIHOOD_THREADS must be at least 1.");
 		if (BAM_DECODE_THREADS != null && BAM_DECODE_THREADS < 1)
 			list.add("BAM_DECODE_THREADS must be at least 1.");
 
@@ -1111,11 +1118,11 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 	/**
 	 * Adds the likelihoods of each SNP to the cells.  With one thread this is done at once, into the collection given.  With more,
-	 * the SNPs are cut into batches that walk threads add to partial collections of their own, and {@link #finish} adds the
+	 * the SNPs are cut into batches that likelihood threads add to partial collections of their own, and {@link #finish} adds the
 	 * partials into the collection given.
 	 */
 	private class LikelihoodAdder {
-		// A SNP and the pileups of the cells at it, waiting for a walk thread.
+		// A SNP and the pileups of the cells at it, waiting for a likelihood thread.
 		private record SnpPileups(VariantContext vc, List<SampleGenotypeProbabilities> pileups) { }
 
 		private final CellCollectionSampleLikelihoodCollection likelihoodCollection;
@@ -1127,23 +1134,23 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		LikelihoodAdder(final CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean verboseOutput) {
 			this.likelihoodCollection = likelihoodCollection;
-			int walkThreads = WALK_THREADS;
-			if (walkThreads > 1 && verboseOutput) {
-				log.warn("WALK_THREADS is ignored when VERBOSE_OUTPUT is set.");
-				walkThreads = 1;
+			int likelihoodThreads = getLikelihoodThreads();
+			if (likelihoodThreads > 1 && verboseOutput) {
+				log.warn("LIKELIHOOD_THREADS is ignored when VERBOSE_OUTPUT is set.");
+				likelihoodThreads = 1;
 			}
-			log.info("Adding likelihoods on " + walkThreads + " thread(s)");
-			if (walkThreads == 1) {
+			log.info("Adding likelihoods on " + likelihoodThreads + " thread(s)");
+			if (likelihoodThreads == 1) {
 				this.executor = null;
 				return;
 			}
 			final List<Consumer<List<SnpPileups>>> workers = new ArrayList<>();
-			for (int i = 0; i < walkThreads; i++) {
+			for (int i = 0; i < likelihoodThreads; i++) {
 				final CellCollectionSampleLikelihoodCollection partial = likelihoodCollection.newEmptyPartial();
 				this.partials.add(partial);
 				workers.add(snps -> snps.forEach(snp -> processSNP(snp.vc(), snp.pileups(), partial, ADD_MISSING_VALUES)));
 			}
-			this.executor = new RoundRobinBatchExecutor<>(workers, "AssignCellsWalk");
+			this.executor = new RoundRobinBatchExecutor<>(workers, "AssignCellsLikelihood");
 		}
 
 		void add(final VariantContext vc, final List<SampleGenotypeProbabilities> pileups) {
@@ -1151,17 +1158,17 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 				processSNP(vc, pileups, this.likelihoodCollection, ADD_MISSING_VALUES);
 				return;
 			}
-			// The walk threads read the genotypes, so they must not be decoded lazily by one of them.
+			// The likelihood threads read the genotypes, so they must not be decoded lazily by one of them.
 			vc.getGenotypes();
 			pileups.forEach(p -> this.cellsInOrder.add(p.getCell()));
 			this.batch.add(new SnpPileups(vc, pileups));
-			if (this.batch.size() == WALK_BATCH_SNPS) {
+			if (this.batch.size() == LIKELIHOOD_BATCH_SNPS) {
 				this.executor.submit(this.batch);
 				this.batch = new ArrayList<>();
 			}
 		}
 
-		/** Wait for the walk threads and add what they gathered into the collection. */
+		/** Wait for the likelihood threads and add what they gathered into the collection. */
 		void finish() {
 			if (this.executor == null)
 				return;

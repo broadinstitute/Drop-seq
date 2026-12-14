@@ -199,7 +199,22 @@ public class AssignCellsToSamplesTest {
 	// The likelihoods are added on several walk threads and merged at the end.  The test data fits in one batch of SNPs, so only one
 	// thread has data and the sums are exact.
 	@Test
-	public void testEndToEndWalkThreads() {
+	public void testDefaultLikelihoodThreads() {
+		AssignCellsToSamples a = new AssignCellsToSamples();
+		int[][] numToExpected = {{1, 1}, {2, 1}, {3, 1}, {4, 2}, {8, 4}, {16, 8}};
+		for (int[] pair : numToExpected) {
+			a.NUM_THREADS = pair[0];
+			Assert.assertEquals(a.getLikelihoodThreads(), pair[1], "NUM_THREADS " + pair[0]);
+		}
+		a.LIKELIHOOD_THREADS = 3;
+		Assert.assertEquals(a.getLikelihoodThreads(), 3);
+		AssignCellsToSamples invalid = makeValidAssigner();
+		invalid.LIKELIHOOD_THREADS = 0;
+		Assert.assertTrue(joined(invalid.customCommandLineValidation()).contains("LIKELIHOOD_THREADS"));
+	}
+
+	@Test
+	public void testEndToEndLikelihoodThreads() {
 		AssignCellsToSamples assigner = runEndToEnd(4, 3, false);
 		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, assigner.OUTPUT));
 	}
@@ -226,15 +241,15 @@ public class AssignCellsToSamplesTest {
 		return runEndToEnd(numThreads, 1, true);
 	}
 
-	private AssignCellsToSamples runEndToEnd(final int numThreads, final int walkThreads, final boolean verbose) {
-		return runEndToEnd(numThreads, walkThreads, verbose, ".vcf", "idx");
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int likelihoodThreads, final boolean verbose) {
+		return runEndToEnd(numThreads, likelihoodThreads, verbose, ".vcf", "idx");
 	}
 
-	private AssignCellsToSamples runEndToEnd(final int numThreads, final int walkThreads, final boolean verbose,
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int likelihoodThreads, final boolean verbose,
 			final String vcfOutputSuffix, final String vcfIndexExtension) {
 		AssignCellsToSamples assigner = new AssignCellsToSamples();
 		assigner.NUM_THREADS = numThreads;
-		assigner.WALK_THREADS = walkThreads;
+		assigner.LIKELIHOOD_THREADS = likelihoodThreads;
 		assigner.GQ_THRESHOLD=30;
 		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.INPUT_BAM));
 		assigner.VCF = new PicardHtsPath(this.VCFC);
