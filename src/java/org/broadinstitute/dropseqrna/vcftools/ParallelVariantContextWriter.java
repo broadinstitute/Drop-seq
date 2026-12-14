@@ -43,10 +43,12 @@ import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
 
 import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.util.IOUtil;
+import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.RuntimeIOException;
 import htsjdk.tribble.Tribble;
 import htsjdk.tribble.index.IndexFactory;
 import htsjdk.tribble.index.tabix.TabixFormat;
+import htsjdk.tribble.readers.LineIterator;
 import htsjdk.variant.variantcontext.VariantContext;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
 import htsjdk.variant.variantcontext.writer.Options;
@@ -75,6 +77,7 @@ import htsjdk.variant.vcf.VCFHeader;
  * genotypes are decoded by {@link #add} on the calling thread if they are still lazy.
  */
 public class ParallelVariantContextWriter implements VariantContextWriter {
+    private static final Log log = Log.getInstance(ParallelVariantContextWriter.class);
     private static final int DEFAULT_BATCH_RECORDS = 100;
     private static final int BATCHES_IN_FLIGHT_PER_ENCODE_THREAD = 4;
 
@@ -155,6 +158,7 @@ public class ParallelVariantContextWriter implements VariantContextWriter {
             throw new IllegalArgumentException("Thread counts and the batch size must be at least 1.");
         this.output = output;
         this.batchRecords = batchRecords;
+        log.info("Writing " + output + " with " + encodeThreads + " encoding and " + compressThreads + " compression threads");
         try {
             this.stream = new ParallelBgzfOutputStream(Files.newOutputStream(output), IOUtil.getCompressionLevel(), compressThreads);
         } catch (final IOException e) {
@@ -272,13 +276,15 @@ public class ParallelVariantContextWriter implements VariantContextWriter {
     }
 
     private void writeIndex() {
-        final var index = IndexFactory.createTabixIndex(this.output, new VCFCodec(), TabixFormat.VCF,
+        final long start = System.nanoTime();
+        final var index = IndexFactory.createTabixIndex(this.output, new LocationOnlyVcfCodec(), TabixFormat.VCF,
                 this.header.getSequenceDictionary());
         try {
             index.write(Tribble.tabixIndexPath(this.output));
         } catch (final IOException e) {
             throw new RuntimeIOException("Error writing the index of " + this.output, e);
         }
+        log.info("Wrote the index of " + this.output + " in " + (System.nanoTime() - start) / 1_000_000_000 + " seconds");
     }
 
     private void rethrowFailure() {
@@ -308,6 +314,34 @@ public class ParallelVariantContextWriter implements VariantContextWriter {
             thread.join();
         } catch (final InterruptedException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * A VCF codec for building the index, which only needs where each record is.  htsjdk's codec parses every genotype of every
+     * record, which with hundreds of samples is the whole cost of indexing (about 1000 s against 85 s for 20M records of 345
+     * samples).  This codec has a header without samples and is given only the 8 fixed columns of each line, so the genotypes are
+     * never parsed; the records are otherwise decoded by htsjdk, and the index is the same.
+     */
+    static class LocationOnlyVcfCodec extends VCFCodec {
+        private static final int FIXED_COLUMNS = 8;
+
+        @Override
+        public Object readActualHeader(final LineIterator lineIterator) {
+            final VCFHeader fullHeader = (VCFHeader) super.readActualHeader(lineIterator);
+            setVCFHeader(new VCFHeader(fullHeader.getMetaDataInInputOrder()), getVersion());
+            return fullHeader;
+        }
+
+        @Override
+        public VariantContext decode(final String line) {
+            int end = -1;
+            for (int column = 0; column < FIXED_COLUMNS; column++) {
+                end = line.indexOf('\t', end + 1);
+                if (end < 0)
+                    break;
+            }
+            return super.decode(end < 0 ? line : line.substring(0, end));
         }
     }
 }

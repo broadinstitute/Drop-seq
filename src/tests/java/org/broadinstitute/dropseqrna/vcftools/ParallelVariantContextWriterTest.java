@@ -42,6 +42,7 @@ import org.testng.annotations.Test;
 import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.SAMSequenceRecord;
 import htsjdk.samtools.util.CloseableIterator;
+import htsjdk.tribble.index.IndexFactory;
 import htsjdk.variant.variantcontext.Allele;
 import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.GenotypeBuilder;
@@ -50,6 +51,7 @@ import htsjdk.variant.variantcontext.VariantContextBuilder;
 import htsjdk.variant.variantcontext.writer.Options;
 import htsjdk.variant.variantcontext.writer.VariantContextWriter;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
+import htsjdk.variant.vcf.VCFCodec;
 import htsjdk.variant.vcf.VCFFileReader;
 import htsjdk.variant.vcf.VCFFormatHeaderLine;
 import htsjdk.variant.vcf.VCFHeader;
@@ -158,6 +160,16 @@ public class ParallelVariantContextWriterTest {
             }
             Assert.assertFalse(positions(a.query("chr2", 70, 3500)).isEmpty());
         }
+    }
+
+    // The index is built without parsing the genotypes; it must be the index htsjdk's own codec makes.
+    @Test
+    public void testIndexIsTheSameAsHtsjdkCodecIndex() throws IOException {
+        final File actual = writeWithParallelWriter(makeHeader(), makeRecords(500), 3, 2, 7);
+        final File standard = File.createTempFile("standard.", ".tbi");
+        standard.deleteOnExit();
+        IndexFactory.createIndex(actual, new VCFCodec(), IndexFactory.IndexType.TABIX).write(standard);
+        Assert.assertEquals(decompress(new File(actual.getPath() + ".tbi")), decompress(standard));
     }
 
     private static List<String> positions(final CloseableIterator<VariantContext> iter) {
