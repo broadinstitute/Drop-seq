@@ -565,12 +565,6 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		out.println(h);
 	}
 
-	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
-			final CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean addMissingValues) {
-		Set<String> sampleNames = vc.getSampleNames();
-		return processSNP(vc, sgpList, sampleNames, likelihoodCollection, addMissingValues);
-	}
-
 	/**
 	 * @param b byte value of A,C, G or T
 	 * @return very compact representation of A, C, G or T (2 bits)
@@ -620,17 +614,18 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	/**
 	 * This updates the likelihood all cells that have one or more UMIs at this variant.
 	 * 
+	 * The VCF record already holds only the requested samples (the VCF filters subset it), so all its genotypes are used.
+	 * 
 	 * @param vc
 	 * @param sgpList
-	 * @param sampleNames
 	 * @param likelihoodCollection
 	 * @param addMissingValues
 	 * @return
 	 */
-	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList, final Set<String> sampleNames,
+	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
 			CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean addMissingValues) {
-		GenotypesContext gc = vc.getGenotypes(sampleNames);
-		Iterator<Genotype> gi = gc.iterator();
+		final Set<String> sampleNames = vc.getSampleNames();
+		Iterator<Genotype> gi = vc.getGenotypes().iterator();
 		GenotypeGQFilter gf = new GenotypeGQFilter(gi, this.GQ_THRESHOLD);
 		char refAlleleBase = StringUtil.byteToChar(vc.getReference().getBases()[0]);
 
@@ -693,7 +688,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		// calculate the global penalty score. Optionally apply this score to donor likelihoods for a cell/snp where the donor
 		// does not have a genotype set.
-		likelihoodCollection = calculateMissingLikelihoodOptionallyApply(vc, sgpList, sampleNames, likelihoodCollection, addMissingValues);
+		likelihoodCollection = calculateMissingLikelihoodOptionallyApply(vc, sgpList, likelihoodCollection, addMissingValues);
 		return likelihoodCollection;
 
 	}
@@ -716,10 +711,10 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 	 * @return The updated likelihood scores and other tracking metrics across snps / donors / cells.s
 	 */
 	CellCollectionSampleLikelihoodCollection calculateMissingLikelihoodOptionallyApply(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
-			final Set<String> sampleNames, final CellCollectionSampleLikelihoodCollection likelihoodCollection, boolean applyToMissingDonors) {
+			final CellCollectionSampleLikelihoodCollection likelihoodCollection, boolean applyToMissingDonors) {
 
 		// this class simplifies out a lot of code that was here.
-		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, sampleNames, this.GQ_THRESHOLD);
+		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, this.GQ_THRESHOLD);
 		Double genotypeProbability = null;
 
 		/*
@@ -811,7 +806,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		likelihoodCollection = processSNP(vc, sgpList, likelihoodCollection, ADD_MISSING_VALUES);
 
 		// get genotype information
-		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, sampleNames, this.GQ_THRESHOLD);
+		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, this.GQ_THRESHOLD);
 		double maf = gm.getMinorAlleleFrequency();
 
 		// each cell is one line for the same SNP.
@@ -1060,13 +1055,13 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		private ObjectCounter<GenotypeType> genotypeCounts;
 		private Map<String, GenotypeType> genotypes;
 
-		public GenotypeCountMetrics(final VariantContext vc, final Collection<String> sampleNames, int genotypeQualityThreshold) {
+		/** Looks at all the samples of the VCF record. */
+		public GenotypeCountMetrics(final VariantContext vc, int genotypeQualityThreshold) {
 			this.genotypeQualityThreshold = genotypeQualityThreshold;
-			this.sampleNamesRequested = new HashSet<String>(sampleNames);
+			this.sampleNamesRequested = vc.getSampleNames();
 			this.genotypes = new HashMap<>();
 
-			GenotypesContext gc = vc.getGenotypes(sampleNamesRequested);
-			Iterator<Genotype> gi = gc.iterator();
+			Iterator<Genotype> gi = vc.getGenotypes().iterator();
 			GenotypeGQFilter gf = new GenotypeGQFilter(gi, genotypeQualityThreshold);
 
 			Mean meanGenotypeQuality = new Mean();

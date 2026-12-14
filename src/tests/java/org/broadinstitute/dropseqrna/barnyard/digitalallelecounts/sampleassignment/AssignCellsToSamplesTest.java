@@ -392,9 +392,8 @@ public class AssignCellsToSamplesTest {
 
 		while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 			VariantContext vc = vcfIterator.next();
-			Set<String> sampleNames = vc.getSampleNames();
 			List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.next();
-			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, sampleNames, likelihoodCollection, false);
+			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, likelihoodCollection, false);
 		}
 
 		// [snp [HUMAN_1:76227022-76227022	-	rs1] cell [ATCAGGGACAGA] [A, A] [37, 8], snp [HUMAN_1:76227022-76227022	-	rs1] cell [TTGCCTTACGCG] [A, G] [27, 27]]
@@ -449,9 +448,8 @@ public class AssignCellsToSamplesTest {
 
 		while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 			VariantContext vc = vcfIterator.next();
-			Set<String> sampleNames = vc.getSampleNames();
 			List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.next();
-			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, sampleNames, likelihoodCollection, true);
+			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, likelihoodCollection, true);
 		}
 
 		// [snp [HUMAN_1:76227022-76227022	-	rs1] cell [ATCAGGGACAGA] [A, A] [37, 8], snp [HUMAN_1:76227022-76227022	-	rs1] cell [TTGCCTTACGCG] [A, G] [27, 27]]
