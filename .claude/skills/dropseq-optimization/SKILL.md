@@ -47,7 +47,7 @@ See [verification](references/verification.md): slicing, identity checks, test r
 
 - [bam-io](references/bam-io.md): parallel reader, codecs, BAM writers, ordered mapper, parallel gzip text output.
 - [vcf](references/vcf.md): `ParallelVCFReader`.
-- [threading-patterns](references/threading-patterns.md): consumer-side counting, shard-by-cell workers, reader/writer balance, memory, text read-ahead (`BatchedReadAheadIterator`).
+- [threading-patterns](references/threading-patterns.md): consumer-side counting, shard-by-cell workers, reader/writer balance, memory, text read-ahead (`BatchedReadAheadIterator`), summed-partials workers with `RoundRobinBatchExecutor` and a private helper class (F).
 - [text-merge-playbook](references/text-merge-playbook.md): step-by-step recipe, results and verification for large sorted gzip text merges (`MergeUMIReadIntervals`); start here for the next merge tool.
 - [hotspots-and-dropped](references/hotspots-and-dropped.md): single-thread fixes that paid off, ideas tried and dropped, unbuilt ideas, Nextflow follow-ups.
 - [verification](references/verification.md)
