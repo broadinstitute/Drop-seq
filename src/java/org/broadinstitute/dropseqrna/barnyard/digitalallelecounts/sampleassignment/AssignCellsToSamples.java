@@ -88,7 +88,6 @@ import htsjdk.variant.variantcontext.writer.VariantContextWriter;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder.OutputType;
 import htsjdk.variant.vcf.VCFFileReader;
-import org.broadinstitute.dropseqrna.vcftools.ParallelVCFReader;
 import htsjdk.variant.vcf.VCFHeader;
 import picard.annotation.LocusFunction;
 import picard.cmdline.StandardOptionDefinitions;
@@ -251,14 +250,11 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 				headerAndIter.header, "BAM INPUT(S)", this.VCF.toPath(), log);
 
 		// This reader is only needed for the header, so it is closed before the records are iterated below.
-		final VCFHeader vcfHeader;
 		final List<String> vcfSamples;
 		final VariantContextWriter vcfWriter;
 		try (
 				final VCFFileReader vcfReader =
 						new VCFFileReader(this.VCF.toPath(), true)) {
-			vcfHeader = vcfReader.getFileHeader();
-
 			if (!VCFUtils.GQInHeader(vcfReader)) {
 				this.GQ_THRESHOLD = -1;
 				log.info("Genotype Quality [GQ] not found in header.  Disabling GQ_THRESHOLD parameter");
@@ -303,14 +299,10 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		// Walk the VCF and the BAM together.  The walk usually stops before the end of the VCF (when the BAM runs out),
 		// so the try-with-resources closes the reader, which also stops its decoding threads.
-		try (
-				final ParallelVCFReader recordReader =
-						new ParallelVCFReader(this.VCF.toPath(), true, this.NUM_THREADS);
-				// One record per position, same selection as the SNP intervals, so both passes use the same record.
-				final PeekableIterator<VariantContext> vcfIterator =
-						SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(vcfHeader, recordReader.iterator(), vcfSamples,
-								this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
-								IGNORED_CHROMOSOMES, log)) {
+		// One record per position, same selection as the SNP intervals, so both passes use the same record.
+		try (final PeekableIterator<VariantContext> vcfIterator = SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(
+				this.VCF.toPath(), vcfSamples, this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
+				IGNORED_CHROMOSOMES, this.NUM_THREADS, log)) {
 			while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 				List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.peek();
 				// only have to compare the first record.

@@ -42,6 +42,7 @@ import org.broadinstitute.dropseqrna.vcftools.filters.*;
 
 import com.google.common.collect.Sets;
 
+import htsjdk.samtools.util.AsyncBufferedIterator;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.PeekableIterator;
@@ -226,6 +227,22 @@ public class SampleAssignmentVCFUtils {
 	public static PeekableIterator<VariantContext> getBestVariantPerPositionIterator (final VCFHeader vcfHeader, final Iterator<VariantContext> records, final List<String> samples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing,  final List<String> ignoredChromosomes, final Log log) {
 		final PeekableIterator<VariantContext> filtered = getVCFIterator(vcfHeader, records, samples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
 		return new PeekableIterator<>(new BestVariantPerPositionIterator(filtered, vcfHeader.getSequenceDictionary()));
+	}
+
+	/**
+	 * As {@link #getBestVariantPerPositionIterator(VCFHeader, Iterator, List, boolean, int, double, List, Log)}, reading the whole
+	 * VCF with a {@link ParallelVCFReader}.  With more than one thread, the VCF is decoded on that many threads and the filters run
+	 * on one more thread, ahead of the consumer.  With one thread, everything runs on the calling thread.
+	 * Close the result to stop the threads and the reader; the consumer may stop before the end of the VCF.
+	 * @param vcf the VCF or BCF to read, which must be indexed
+	 */
+	public static PeekableIterator<VariantContext> getBestVariantPerPositionIterator (final Path vcf, final List<String> samples, final boolean retainMonomorphicSNPs, final int genotypeGCThreshold, final double fractionPassing, final List<String> ignoredChromosomes, final int numThreads, final Log log) {
+		final ParallelVCFReader reader = new ParallelVCFReader(vcf, true, numThreads);
+		final PeekableIterator<VariantContext> filtered = getBestVariantPerPositionIterator(reader.getFileHeader(), reader.iterator(), samples, retainMonomorphicSNPs, genotypeGCThreshold, fractionPassing, ignoredChromosomes, log);
+		if (numThreads == 1)
+			return filtered;
+		// Closing this stops the filter thread, then closes the filtered iterators and so the reader.
+		return new PeekableIterator<>(new AsyncBufferedIterator<>(filtered, 100, 4, "BestVariantPerPositionIterator-filters"));
 	}
 
 	/**

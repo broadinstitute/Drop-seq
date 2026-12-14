@@ -27,6 +27,7 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 import java.io.File;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -40,6 +41,7 @@ import htsjdk.variant.variantcontext.Genotype;
 import htsjdk.variant.variantcontext.GenotypeBuilder;
 import htsjdk.variant.variantcontext.VariantContext;
 import htsjdk.variant.variantcontext.VariantContextBuilder;
+import htsjdk.variant.vcf.VCFFileReader;
 import htsjdk.variant.vcf.VCFHeader;
 import htsjdk.variant.vcf.VCFHeaderLine;
 
@@ -93,5 +95,50 @@ public class SampleAssignmentVCFUtilsTest {
         int n = 0;
         while (it.hasNext()) { it.next(); n++; }
         Assert.assertEquals(n, 3);
+    }
+
+    private final Path MULTI_SAMPLE_VCF = Path.of("testdata/org/broadinstitute/dropseq/barnyard/digitalallelecounts/sampleassignment/multisample/TTTGCGCGGAGC:ATTGTTTAGGAG.vcf.gz");
+
+    private PeekableIterator<VariantContext> bestVariantPerPosition(final int numThreads) {
+        final List<String> samples;
+        try (final VCFFileReader reader = new VCFFileReader(MULTI_SAMPLE_VCF, true)) {
+            samples = reader.getFileHeader().getSampleNamesInOrder();
+        }
+        return SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(MULTI_SAMPLE_VCF, samples, true, 0, 0.0,
+                Collections.<String>emptyList(), numThreads, Log.getInstance(SampleAssignmentVCFUtilsTest.class));
+    }
+
+    private List<String> positions(final PeekableIterator<VariantContext> it) {
+        final List<String> result = new ArrayList<>();
+        try (it) {
+            while (it.hasNext()) {
+                final VariantContext vc = it.next();
+                result.add(vc.getContig() + ":" + vc.getStart());
+            }
+        }
+        return result;
+    }
+
+    /** The filters running on their own thread, ahead of the consumer, change neither the records nor their order.  The VCF has more than one batch of records. */
+    @Test(timeOut = 60000)
+    public void testBestVariantPerPositionSameAtAnyThreadCount() {
+        final List<String> serial = positions(bestVariantPerPosition(1));
+        Assert.assertTrue(serial.size() > 100, "fixture must span more than one read-ahead batch, was " + serial.size());
+        Assert.assertEquals(positions(bestVariantPerPosition(4)), serial);
+    }
+
+    /** Stopping before the end of the VCF, as the joint walk usually does, stops the reader's threads and the filter thread. */
+    @Test(timeOut = 60000)
+    public void testBestVariantPerPositionCloseBeforeEnd() throws InterruptedException {
+        for (final int numThreads : new int[]{1, 4}) {
+            try (final PeekableIterator<VariantContext> it = bestVariantPerPosition(numThreads)) {
+                Assert.assertTrue(it.hasNext());
+                Assert.assertEquals(it.peek().getStart(), it.next().getStart());
+            }
+        }
+        // The reader's decoding threads and the filter thread are daemon threads that stop shortly after close.
+        while (Thread.getAllStackTraces().keySet().stream().anyMatch(t -> t.isAlive()
+                && (t.getName().startsWith("ParallelVCFReader-") || t.getName().startsWith("BestVariantPerPositionIterator-filters"))))
+            Thread.sleep(50);
     }
 }
