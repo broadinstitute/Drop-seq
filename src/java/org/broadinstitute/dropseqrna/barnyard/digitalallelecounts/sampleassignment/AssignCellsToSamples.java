@@ -1027,9 +1027,9 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		VariantContextWriter vcfWriter = null;
 		if (this.VCF_OUTPUT != null) {
 			IOUtil.assertFileIsWritable(this.VCF_OUTPUT);
-			// With more than one thread, write on a background thread.  Records from ParallelVCFReader then have
-			// fully decoded genotypes, so the writer thread doesn't need to decode them.
-			vcfWriter = SampleAssignmentVCFUtils.getVCFWriter(vcfReader, this.VCF_OUTPUT, this.NUM_THREADS > 1);
+			// With more than one thread, write on other threads.  Records from ParallelVCFReader then have
+			// fully decoded genotypes, so the writer threads don't need to decode them.
+			vcfWriter = SampleAssignmentVCFUtils.getVCFWriter(vcfReader.getFileHeader().getSequenceDictionary(), this.VCF_OUTPUT, this.NUM_THREADS);
 			VCFHeader header = vcfReader.getFileHeader();
 			VCFHeader h2 = new VCFHeader(header.getMetaDataInInputOrder(), vcfSamples);
 			vcfWriter.writeHeader(h2);

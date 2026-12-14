@@ -50,6 +50,7 @@ import htsjdk.samtools.util.ProgressLogger;
 import htsjdk.variant.variantcontext.VariantContext;
 import htsjdk.variant.variantcontext.writer.Options;
 import htsjdk.variant.variantcontext.writer.VariantContextWriter;
+import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
 import htsjdk.variant.vcf.VCFFileReader;
 import htsjdk.variant.vcf.VCFHeader;
@@ -460,24 +461,16 @@ public class SampleAssignmentVCFUtils {
 	public static VariantContextWriter getVCFWriter(final VCFFileReader vcfReader, final File out, final boolean asyncIO) {
 		if (out == null)
 			return null;
-		VariantContextWriterBuilder builder = new VariantContextWriterBuilder()
-				.setReferenceDictionary(
-						vcfReader.getFileHeader().getSequenceDictionary())
-				.setOption(Options.INDEX_ON_THE_FLY).setBuffer(8192)
-				.setOutputFile(out);
-		if (asyncIO)
-			builder.setOption(Options.USE_ASYNC_IO);
-		// don't need this
-		// TODO: remove after testing.
-		/*
-		if (out.getName().endsWith(".gz"))
-			builder.setOutputFileType(OutputType.BLOCK_COMPRESSED_VCF);
-		else
-			builder.setOutputFileType(OutputType.VCF);
-		*/
-		VariantContextWriter writer = builder.build();
+		return ParallelVariantContextWriter.htsjdkWriter(out, vcfReader.getFileHeader().getSequenceDictionary(), asyncIO);
+	}
 
-		return writer;
+	/**
+	 * Returns a writer, or null if the out file is null.  With several threads a {@code .vcf.gz} output is written by several
+	 * threads; every other case uses htsjdk's writer.  See {@link ParallelVariantContextWriter#create}.
+	 * @param numThreads the threads the writer may use
+	 */
+	public static VariantContextWriter getVCFWriter(final SAMSequenceDictionary dictionary, final File out, final int numThreads) {
+		return ParallelVariantContextWriter.create(out, dictionary, numThreads);
 	}
 
 

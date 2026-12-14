@@ -337,14 +337,7 @@ public class PrefilterVcf extends CommandLineProgram {
 	}
 
 	private VariantContextWriter getWriter(final VCFHeader header) {
-		final VariantContextWriterBuilder builder = new VariantContextWriterBuilder()
-				.setReferenceDictionary(header.getSequenceDictionary())
-				.setOption(Options.INDEX_ON_THE_FLY)
-				.setBuffer(8192)
-				.setOutputFile(OUTPUT);
-		if (NUM_THREADS > 1)
-			builder.setOption(Options.USE_ASYNC_IO);
-		return builder.build();
+		return SampleAssignmentVCFUtils.getVCFWriter(header.getSequenceDictionary(), OUTPUT, NUM_THREADS);
 	}
 
 	/** Log the counts as a table, and write the same table to REPORT if it was given. */

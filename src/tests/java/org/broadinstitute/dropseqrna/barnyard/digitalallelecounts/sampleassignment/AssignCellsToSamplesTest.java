@@ -204,11 +204,34 @@ public class AssignCellsToSamplesTest {
 		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, assigner.OUTPUT));
 	}
 
+	// With several threads a .vcf.gz VCF_OUTPUT is written by ParallelVariantContextWriter; it must hold the same records as the
+	// 1-thread output and come with a usable index.
+	@Test
+	public void testEndToEndBlockCompressedVcfOutput() {
+		AssignCellsToSamples expected = runEndToEnd(1);
+		AssignCellsToSamples actual = runEndToEnd(4, 1, false, ".vcf.gz", "tbi");
+		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, actual.OUTPUT));
+		List<String> expectedRecords = new ArrayList<>();
+		List<String> actualRecords = new ArrayList<>();
+		try (htsjdk.variant.vcf.VCFFileReader e = new htsjdk.variant.vcf.VCFFileReader(expected.VCF_OUTPUT, false);
+				htsjdk.variant.vcf.VCFFileReader a = new htsjdk.variant.vcf.VCFFileReader(actual.VCF_OUTPUT, true)) {
+			e.forEach(vc -> expectedRecords.add(vc.toStringWithoutGenotypes() + vc.getGenotypes()));
+			a.forEach(vc -> actualRecords.add(vc.toStringWithoutGenotypes() + vc.getGenotypes()));
+		}
+		Assert.assertFalse(expectedRecords.isEmpty());
+		Assert.assertEquals(actualRecords, expectedRecords);
+	}
+
 	private AssignCellsToSamples runEndToEnd(final int numThreads) {
 		return runEndToEnd(numThreads, 1, true);
 	}
 
 	private AssignCellsToSamples runEndToEnd(final int numThreads, final int walkThreads, final boolean verbose) {
+		return runEndToEnd(numThreads, walkThreads, verbose, ".vcf", "idx");
+	}
+
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int walkThreads, final boolean verbose,
+			final String vcfOutputSuffix, final String vcfIndexExtension) {
 		AssignCellsToSamples assigner = new AssignCellsToSamples();
 		assigner.NUM_THREADS = numThreads;
 		assigner.WALK_THREADS = walkThreads;
@@ -217,7 +240,7 @@ public class AssignCellsToSamplesTest {
 		assigner.VCF = new PicardHtsPath(this.VCFC);
 		assigner.NUM_BARCODES=10; // more than enough
 		assigner.OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
-		assigner.VCF_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".vcf", "idx");
+		assigner.VCF_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", vcfOutputSuffix, vcfIndexExtension);
 		assigner.BAM_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".informative.bam");
 		if (verbose) {
 			assigner.VERBOSE_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
