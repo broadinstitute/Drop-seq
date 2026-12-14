@@ -35,10 +35,14 @@ import java.util.Map;
 import java.util.Set;
 
 import org.broadinstitute.dropseqrna.utils.statistics.FDR;
+import org.broadinstitute.dropseqrna.vcftools.filters.GenotypeGQFilter;
 
 import com.google.common.collect.ImmutableMap;
 
 import htsjdk.samtools.util.Interval;
+import htsjdk.samtools.util.StringUtil;
+import htsjdk.variant.variantcontext.Genotype;
+import htsjdk.variant.variantcontext.VariantContext;
 import htsjdk.variant.variantcontext.GenotypeType;
 import picard.util.TabbedInputParser;
 
@@ -62,6 +66,7 @@ public class CellCollectionSampleLikelihoodCollection {
 	private final  Map<String,Double> cellContaminationMap;
 	private final Map<Interval, Double> variantMinorAlleleFrequency;	
 	private static GenotypeType [] genotypeModels = {GenotypeType.HOM_REF, GenotypeType.HET, GenotypeType.HOM_VAR};
+	private static final List<GenotypeType> GENOTYPE_MODELS = Arrays.asList(genotypeModels);
 
 	
 	public CellCollectionSampleLikelihoodCollection(List<String> sampleList) {
@@ -108,6 +113,44 @@ public class CellCollectionSampleLikelihoodCollection {
 		this.sampleIndexMap=ImmutableMap.copyOf(sampleIndexMap);				
 	}
 	
+	// An empty collection with the same settings and donors, for a worker that gathers part of the data.
+	private CellCollectionSampleLikelihoodCollection(final CellCollectionSampleLikelihoodCollection template) {
+		this.map = new HashMap<>();
+		this.fixedGenotypeErrorRate = template.fixedGenotypeErrorRate;
+		this.maximumObservationProbability = template.maximumObservationProbability;
+		this.variantMinorAlleleFrequency = template.variantMinorAlleleFrequency;
+		this.cellContaminationMap = template.cellContaminationMap;
+		this.sampleIndexMap = template.sampleIndexMap;
+	}
+
+	/**
+	 * @return an empty collection with the same settings and donors as this one.  The contamination and allele frequency
+	 * maps are shared, and only read.
+	 */
+	CellCollectionSampleLikelihoodCollection newEmptyPartial() {
+		return new CellCollectionSampleLikelihoodCollection(this);
+	}
+
+	/**
+	 * Adds the data gathered by partial collections (made by {@link #newEmptyPartial}) into this collection, which should be empty.
+	 * Each cell's data is added in the order of the partials, so the result only depends on that order.
+	 *
+	 * @param partials the collections to add
+	 * @param cellsInOrder every cell of the partials, in the order the cells were first seen.  The cells of this collection
+	 * are added in this order, which sets the order of {@link #getCellBarcodes()}.
+	 */
+	void addPartials(final List<CellCollectionSampleLikelihoodCollection> partials, final Collection<String> cellsInOrder) {
+		for (final String cellBarcode : cellsInOrder) {
+			final CellSampleLikelihoodCollection merged = buildCellSampleLikelihoodCollection(cellBarcode);
+			for (final CellCollectionSampleLikelihoodCollection partial : partials) {
+				final CellSampleLikelihoodCollection c = partial.map.get(cellBarcode);
+				if (c != null)
+					merged.add(c);
+			}
+			this.map.put(cellBarcode, merged);
+		}
+	}
+
 	/**
 	 * If a contamination score was set for this cell, return it, else return null
 	 * @param cellBarcode The cell barcode to query.
@@ -214,6 +257,114 @@ public class CellCollectionSampleLikelihoodCollection {
 	
 	
 	/**
+	 * Updates every cell that has one or more UMIs at this variant, using the genotypes of the variant's samples (the donors).
+	 * Donors with the same pair of alleles are updated together.  The population-wide likelihood of the data is added to the
+	 * global penalty score of each cell, and optionally applied to the donors without a usable genotype.
+	 *
+	 * @param pileups the pileups of all the cells that have data at this variant
+	 * @param vc the variant, holding only the donors to consider
+	 * @param gqThreshold donors whose genotype is uncalled or has a lower genotype quality have no usable genotype
+	 * @param applyMissingToDonors apply the missing-data likelihood to the donors without a usable genotype
+	 */
+	void addSnp(final List<SampleGenotypeProbabilities> pileups, final VariantContext vc, final int gqThreshold,
+			final boolean applyMissingToDonors) {
+		addSnp(pileups, new SnpGenotypes(vc, gqThreshold), applyMissingToDonors);
+	}
+
+	/**
+	 * What one SNP says about the donors, which is the same for every cell: the donors grouped by their ordered pair of
+	 * alleles, the counts of donors per genotype that define the population model, and the donors without a usable genotype.
+	 * Prepared once per SNP, and used by {@link #addSnp} for every cell.
+	 */
+	private static final class SnpGenotypes {
+		/** The donors that have this ordered pair of alleles as their genotype. */
+		private record DonorGroup(char alleleOne, char alleleTwo, List<String> donors) { }
+
+		private final char refAllele;
+		private final Character refAlleleBoxed;
+		private final char altAllele;
+		private final List<Double> mixture;
+		private final List<DonorGroup> groups = new ArrayList<>();
+		private final List<String> samplesNotObserved = new ArrayList<>();
+
+		SnpGenotypes(final VariantContext vc, final int gqThreshold) {
+			this.refAllele = StringUtil.byteToChar(vc.getReference().getBases()[0]);
+			this.refAlleleBoxed = refAllele;
+			this.altAllele = CellAssignmentUtils.getAltAllele(vc);
+			int homRefCount = 0;
+			int hetCount = 0;
+			int homVarCount = 0;
+			for (final Genotype g : vc.getGenotypes()) {
+				if (GenotypeGQFilter.filterOut(g, gqThreshold, true)) {
+					samplesNotObserved.add(g.getSampleName());
+					continue;
+				}
+				switch (g.getType()) {
+					case HOM_REF -> homRefCount++;
+					case HET -> hetCount++;
+					case HOM_VAR -> homVarCount++;
+					default -> { }
+				}
+				addDonor(StringUtil.byteToChar(g.getAllele(0).getBases()[0]), StringUtil.byteToChar(g.getAllele(1).getBases()[0]),
+						g.getSampleName());
+			}
+			this.mixture = Arrays.asList(Double.valueOf(homRefCount), Double.valueOf(hetCount), Double.valueOf(homVarCount));
+		}
+
+		// The order of the alleles matters to the likelihood of a het donor, so A/G and G/A are different groups.
+		// A SNP has only a few distinct pairs, so a scan is cheap.
+		private void addDonor(final char alleleOne, final char alleleTwo, final String donor) {
+			for (final DonorGroup group : groups) {
+				if (group.alleleOne == alleleOne && group.alleleTwo == alleleTwo) {
+					group.donors.add(donor);
+					return;
+				}
+			}
+			final List<String> donors = new ArrayList<>();
+			donors.add(donor);
+			groups.add(new DonorGroup(alleleOne, alleleTwo, donors));
+		}
+	}
+
+	/**
+	 * Update the likelihoods of every cell that has data at one SNP: the likelihood of each donor group's genotype, the
+	 * number of SNPs and UMIs observed, and the population-wide likelihood of the data, which is also the likelihood of
+	 * donors without a genotype when requested.  The cell is looked up once, and the values that are the same for every
+	 * cell are computed once.
+	 * @param pileups the observations at the SNP, one per cell.  All of them must be for the same SNP.
+	 * @param snp what the SNP says about the donors
+	 * @param applyMissingToDonors if true, the population-wide likelihood is also the likelihood of the donors without a genotype
+	 */
+	private void addSnp(final List<SampleGenotypeProbabilities> pileups, final SnpGenotypes snp, final boolean applyMissingToDonors) {
+		if (pileups.isEmpty())
+			return;
+		final Interval snpInterval = pileups.get(0).getSNPInterval();
+		final Double maf = CellAssignmentUtils.getNullableValue(this.variantMinorAlleleFrequency, snpInterval);
+		for (final SampleGenotypeProbabilities p : pileups) {
+			if (!p.getSNPInterval().equals(snpInterval))
+				throw new IllegalArgumentException("Pileups at different SNPs: " + snpInterval + " and " + p.getSNPInterval());
+			final String cellBarcode = p.getCell();
+			final CellSampleLikelihoodCollection c = this.map.computeIfAbsent(cellBarcode, s ->
+				new CellSampleLikelihoodCollection(cellBarcode, 0, 0, 0, this.sampleIndexMap));
+			final Double contamination = CellAssignmentUtils.getNullableValue(this.cellContaminationMap, cellBarcode);
+			for (final SnpGenotypes.DonorGroup group : snp.groups) {
+				final double logLikelihood = p.getLogLikelihood(group.alleleOne(), group.alleleTwo(), this.fixedGenotypeErrorRate, null,
+						this.maximumObservationProbability, snp.refAlleleBoxed, maf, contamination);
+				for (final String donor : group.donors())
+					c.addLikelihood(donor, logLikelihood);
+			}
+			c.incrementNumSNPs(1);
+			c.incrementNumUMIs(p.getBackingPileups().size());
+			final double missingLikelihood = p.getLogLikelihoodMissingData(snp.refAllele, snp.altAllele, GENOTYPE_MODELS, snp.mixture,
+					this.fixedGenotypeErrorRate, null, this.maximumObservationProbability, maf, contamination);
+			c.addGlobalPenalty(missingLikelihood);
+			if (applyMissingToDonors)
+				for (final String donor : snp.samplesNotObserved)
+					c.addLikelihood(donor, missingLikelihood);
+		}
+	}
+
+	/**
 	 * Update the likelihoods for this SNP for samples that do not have this genotype set.
 	 * To do this, create a blended model of the population of known genotypes to calculate a new genotype probability.
 	 * Apply this likelihood to each unknown sample.
@@ -287,7 +438,7 @@ public class CellCollectionSampleLikelihoodCollection {
 		
 		Double minorAlleleFrequency = CellAssignmentUtils.getNullableValue(this.variantMinorAlleleFrequency, p.getSNPInterval());
 		Double contamination = CellAssignmentUtils.getNullableValue(this.cellContaminationMap, p.getCell());
-		List<GenotypeType> genotypes  = Arrays.asList(genotypeModels);
+		List<GenotypeType> genotypes  = GENOTYPE_MODELS;
 		List<Double> mixture = Arrays.asList(Double.valueOf(homRefCount), Double.valueOf(hetCount), Double.valueOf(homVarCount));
 		double logLikelihood = p.getLogLikelihoodMissingData(refAllele, altAllele, genotypes, mixture, this.fixedGenotypeErrorRate, genotypeProbability, this.maximumObservationProbability, minorAlleleFrequency, contamination);
 		return logLikelihood;

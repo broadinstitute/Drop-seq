@@ -196,18 +196,71 @@ public class AssignCellsToSamplesTest {
 			Assert.assertTrue(TestUtils.testFilesSame(runEndToEnd(1).VCF_OUTPUT, assigner.VCF_OUTPUT));
 	}
 
+	// The likelihoods are added on several walk threads and merged at the end.  The test data fits in one batch of SNPs, so only one
+	// thread has data and the sums are exact.
+	@Test
+	public void testDefaultLikelihoodThreads() {
+		AssignCellsToSamples a = new AssignCellsToSamples();
+		int[][] numToExpected = {{1, 1}, {2, 1}, {3, 1}, {4, 2}, {8, 4}, {16, 8}};
+		for (int[] pair : numToExpected) {
+			a.NUM_THREADS = pair[0];
+			Assert.assertEquals(a.getLikelihoodThreads(), pair[1], "NUM_THREADS " + pair[0]);
+		}
+		a.LIKELIHOOD_THREADS = 3;
+		Assert.assertEquals(a.getLikelihoodThreads(), 3);
+		AssignCellsToSamples invalid = makeValidAssigner();
+		invalid.LIKELIHOOD_THREADS = 0;
+		Assert.assertTrue(joined(invalid.customCommandLineValidation()).contains("LIKELIHOOD_THREADS"));
+	}
+
+	@Test
+	public void testEndToEndLikelihoodThreads() {
+		AssignCellsToSamples assigner = runEndToEnd(4, 3, false);
+		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, assigner.OUTPUT));
+	}
+
+	// With several threads a .vcf.gz VCF_OUTPUT is written by ParallelVariantContextWriter; it must hold the same records as the
+	// 1-thread output and come with a usable index.
+	@Test
+	public void testEndToEndBlockCompressedVcfOutput() {
+		AssignCellsToSamples expected = runEndToEnd(1);
+		AssignCellsToSamples actual = runEndToEnd(4, 1, false, ".vcf.gz", "tbi");
+		Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_OUTPUT, actual.OUTPUT));
+		List<String> expectedRecords = new ArrayList<>();
+		List<String> actualRecords = new ArrayList<>();
+		try (htsjdk.variant.vcf.VCFFileReader e = new htsjdk.variant.vcf.VCFFileReader(expected.VCF_OUTPUT, false);
+				htsjdk.variant.vcf.VCFFileReader a = new htsjdk.variant.vcf.VCFFileReader(actual.VCF_OUTPUT, true)) {
+			e.forEach(vc -> expectedRecords.add(vc.toStringWithoutGenotypes() + vc.getGenotypes()));
+			a.forEach(vc -> actualRecords.add(vc.toStringWithoutGenotypes() + vc.getGenotypes()));
+		}
+		Assert.assertFalse(expectedRecords.isEmpty());
+		Assert.assertEquals(actualRecords, expectedRecords);
+	}
+
 	private AssignCellsToSamples runEndToEnd(final int numThreads) {
+		return runEndToEnd(numThreads, 1, true);
+	}
+
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int likelihoodThreads, final boolean verbose) {
+		return runEndToEnd(numThreads, likelihoodThreads, verbose, ".vcf", "idx");
+	}
+
+	private AssignCellsToSamples runEndToEnd(final int numThreads, final int likelihoodThreads, final boolean verbose,
+			final String vcfOutputSuffix, final String vcfIndexExtension) {
 		AssignCellsToSamples assigner = new AssignCellsToSamples();
 		assigner.NUM_THREADS = numThreads;
+		assigner.LIKELIHOOD_THREADS = likelihoodThreads;
 		assigner.GQ_THRESHOLD=30;
 		assigner.INPUT_BAM = Collections.singletonList(new PicardHtsPath(this.INPUT_BAM));
 		assigner.VCF = new PicardHtsPath(this.VCFC);
 		assigner.NUM_BARCODES=10; // more than enough
 		assigner.OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".output");
-		assigner.VCF_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".vcf", "idx");
+		assigner.VCF_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", vcfOutputSuffix, vcfIndexExtension);
 		assigner.BAM_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".informative.bam");
-		assigner.VERBOSE_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
-		assigner.VERBOSE_BEST_DONOR_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".best_verbose.gz");
+		if (verbose) {
+			assigner.VERBOSE_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".verbose.gz");
+			assigner.VERBOSE_BEST_DONOR_OUTPUT=TestUtils.getTempReportFile("AssignCellsToSamples.", ".best_verbose.gz");
+		}
 		Assert.assertEquals(assigner.doWork(), 0);
 		return assigner;
 	}
@@ -392,9 +445,8 @@ public class AssignCellsToSamplesTest {
 
 		while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 			VariantContext vc = vcfIterator.next();
-			Set<String> sampleNames = vc.getSampleNames();
 			List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.next();
-			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, sampleNames, likelihoodCollection, false);
+			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, likelihoodCollection, false);
 		}
 
 		// [snp [HUMAN_1:76227022-76227022	-	rs1] cell [ATCAGGGACAGA] [A, A] [37, 8], snp [HUMAN_1:76227022-76227022	-	rs1] cell [TTGCCTTACGCG] [A, G] [27, 27]]
@@ -449,9 +501,8 @@ public class AssignCellsToSamplesTest {
 
 		while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 			VariantContext vc = vcfIterator.next();
-			Set<String> sampleNames = vc.getSampleNames();
 			List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.next();
-			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, sampleNames, likelihoodCollection, true);
+			likelihoodCollection=assigner.processSNP(vc, pileUpsSingleSNP, likelihoodCollection, true);
 		}
 
 		// [snp [HUMAN_1:76227022-76227022	-	rs1] cell [ATCAGGGACAGA] [A, A] [37, 8], snp [HUMAN_1:76227022-76227022	-	rs1] cell [TTGCCTTACGCG] [A, G] [27, 27]]

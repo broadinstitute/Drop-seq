@@ -33,9 +33,11 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 import htsjdk.samtools.util.*;
@@ -62,6 +64,7 @@ import org.broadinstitute.dropseqrna.utils.FileUtils;
 import org.broadinstitute.dropseqrna.utils.GroupingIterator;
 import org.broadinstitute.dropseqrna.utils.IntervalTagComparator;
 import org.broadinstitute.dropseqrna.utils.ObjectCounter;
+import org.broadinstitute.dropseqrna.utils.RoundRobinBatchExecutor;
 import org.broadinstitute.dropseqrna.utils.SamHeaderUtil;
 import org.broadinstitute.dropseqrna.utils.SamWriterSink;
 import org.broadinstitute.dropseqrna.utils.VCFUtils;
@@ -88,7 +91,6 @@ import htsjdk.variant.variantcontext.writer.VariantContextWriter;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder;
 import htsjdk.variant.variantcontext.writer.VariantContextWriterBuilder.OutputType;
 import htsjdk.variant.vcf.VCFFileReader;
-import org.broadinstitute.dropseqrna.vcftools.ParallelVCFReader;
 import htsjdk.variant.vcf.VCFHeader;
 import picard.annotation.LocusFunction;
 import picard.cmdline.StandardOptionDefinitions;
@@ -216,13 +218,23 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 			+ "testing new data sets.  Setting this makes the program slower, as it then sorts all reads instead of only the reads that overlap a SNP.")
 	public Integer TRANSCRIBED_SNP_FAIL_FAST_THRESHOLD=-1;
 
-	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is also written on its own thread.  With 1, everything runs on the main thread as before.  Up to 2 of these threads also read and decode the input BAM.")
+	@Argument(doc = "Number of threads used to decode VCF records, in both passes over the VCF.  With more than 1, VCF_OUTPUT is written by several threads (if it is a .vcf.gz) or on its own thread, "
+			+ "and from 4 threads the SNP likelihoods are added to the cells on NUM_THREADS / 2 more threads.  With 1, everything runs on the main thread as before.  Up to 2 of these threads also read and decode the input BAM.")
 	public int NUM_THREADS = 1;
 
 	@Hidden
 	@Argument(doc = "For tuning: the number of threads that read and decode the input BAM, at least 1.  By default this is NUM_THREADS, at most "
 			+ DEFAULT_MAX_BAM_DECODE_THREADS + ".  The VCF is scanned before the BAM records are read, so these threads are not taken from NUM_THREADS.", optional = true)
 	public Integer BAM_DECODE_THREADS;
+
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that add the SNPs' likelihoods to the cells, at least 1.  By default this is 1 if NUM_THREADS is below 4, "
+			+ "else NUM_THREADS / 2.  With 1 this is done on the main thread.  With more, each thread gathers the likelihoods of every n-th batch of SNPs "
+			+ "and the results are added up at the end.  Not used when VERBOSE_OUTPUT is set, because that output reads the same pileups on the main thread.", optional = true)
+	public Integer LIKELIHOOD_THREADS;
+
+	// SNPs (with their pileups) handed to a likelihood thread at a time.
+	private static final int LIKELIHOOD_BATCH_SNPS = 256;
 
 	// One aligned BAM stops gaining beyond about 2 reader threads.
 	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
@@ -251,14 +263,11 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 				headerAndIter.header, "BAM INPUT(S)", this.VCF.toPath(), log);
 
 		// This reader is only needed for the header, so it is closed before the records are iterated below.
-		final VCFHeader vcfHeader;
 		final List<String> vcfSamples;
 		final VariantContextWriter vcfWriter;
 		try (
 				final VCFFileReader vcfReader =
 						new VCFFileReader(this.VCF.toPath(), true)) {
-			vcfHeader = vcfReader.getFileHeader();
-
 			if (!VCFUtils.GQInHeader(vcfReader)) {
 				this.GQ_THRESHOLD = -1;
 				log.info("Genotype Quality [GQ] not found in header.  Disabling GQ_THRESHOLD parameter");
@@ -303,14 +312,11 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		// Walk the VCF and the BAM together.  The walk usually stops before the end of the VCF (when the BAM runs out),
 		// so the try-with-resources closes the reader, which also stops its decoding threads.
-		try (
-				final ParallelVCFReader recordReader =
-						new ParallelVCFReader(this.VCF.toPath(), true, this.NUM_THREADS);
-				// One record per position, same selection as the SNP intervals, so both passes use the same record.
-				final PeekableIterator<VariantContext> vcfIterator =
-						SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(vcfHeader, recordReader.iterator(), vcfSamples,
-								this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
-								IGNORED_CHROMOSOMES, log)) {
+		// One record per position, same selection as the SNP intervals, so both passes use the same record.
+		final LikelihoodAdder likelihoodAdder = new LikelihoodAdder(likelihoodCollection, verboseWriter != null);
+		try (final PeekableIterator<VariantContext> vcfIterator = SampleAssignmentVCFUtils.getBestVariantPerPositionIterator(
+				this.VCF.toPath(), vcfSamples, this.RETAIN_MONOMORPIC_SNPS, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING,
+				IGNORED_CHROMOSOMES, this.NUM_THREADS, log)) {
 			while (vcfIterator.hasNext() && sampleGenotypeIterator.hasNext()) {
 				List<SampleGenotypeProbabilities> pileUpsSingleSNP = sampleGenotypeIterator.peek();
 				// only have to compare the first record.
@@ -334,7 +340,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 					if (vcfWriter != null)
 						vcfWriter.add(vc);
 					pileUpsSingleSNP = sampleGenotypeIterator.next();
-					likelihoodCollection = processSNP(vc, pileUpsSingleSNP, likelihoodCollection, ADD_MISSING_VALUES);
+					likelihoodAdder.add(vc, pileUpsSingleSNP);
 					if (verboseWriter != null) {
 						writeVerboseOutput(vc, pileUpsSingleSNP, answerKey, vcfSamples, contaminationMap, variantMinorAlleleFrequency, verboseWriter);
 					}
@@ -348,6 +354,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 				}
 			}
 		}
+		likelihoodAdder.finish();
 		log.info("Processed [" + counter.BOTH + "] SNPs in BAM + VCF");
 
 		if (counter.SAMPLE_GENE_ITER != counter.BOTH)
@@ -573,181 +580,23 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		out.println(h);
 	}
 
-	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
-			final CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean addMissingValues) {
-		Set<String> sampleNames = vc.getSampleNames();
-		return processSNP(vc, sgpList, sampleNames, likelihoodCollection, addMissingValues);
-	}
-
-	/**
-	 * @param b byte value of A,C, G or T
-	 * @return very compact representation of A, C, G or T (2 bits)
-	 */
-	private static int getCompactBaseRepresentation(byte b) {
-		switch (b) {
-			case SequenceUtil.A:
-				return 0;
-			case SequenceUtil.C:
-				return 1;
-			case SequenceUtil.G:
-				return 2;
-			case SequenceUtil.T:
-				return 3;
-			default:
-				throw new IllegalArgumentException(String.format("Unexpected base %d", b));
-		}
-	}
-
-	/**
-	 *
-	 * @param a1 byte value of A,C, G or T
-	 * @param a2 byte value of A,C, G or T
-	 * @return very compact representation of this ordered pair of alleles (4 bits)
-	 */
-	private static int getAllelesToGroupBy(final byte a1, final byte a2) {
-		return (getCompactBaseRepresentation(a1) << 2) | getCompactBaseRepresentation(a2);
-	}
-
-	// Return pair of alleles in compact form for Collectors.groupingBy
-	private static int getAllelesToGroupBy(final Genotype g) {
-		return getAllelesToGroupBy(g.getAllele(0).getBases()[0], g.getAllele(1).getBases()[0]);
-	}
-
-	// We know that T,T is the largest value in the compact rep.
-	private static final int NumCompactAlleleRepresentations =
-			getAllelesToGroupBy(SequenceUtil.T, SequenceUtil.T) + 1;
-
-	// Recycle to avoid GC
-	// The index into these arrays is produced by getAllelesToGroupBy()
-	private final Genotype[] prototypeGenotypeForAllelePair = new Genotype[NumCompactAlleleRepresentations];
-	// Once a list is created, it is not destroyed but rather cleared for the next SNP.
-	// However, if prototypeGenotypeForAllelePair[i] is null, then samplesForAllelePair[i] may contain sample names
-	// from a previous iteration that are no longer relevant.
-	private final List<String>[] samplesForAllelePair = new List[NumCompactAlleleRepresentations];
-
 	/**
 	 * This updates the likelihood all cells that have one or more UMIs at this variant.
 	 * 
+	 * The VCF record already holds only the requested samples (the VCF filters subset it), so all its genotypes are used.
+	 * 
 	 * @param vc
 	 * @param sgpList
-	 * @param sampleNames
 	 * @param likelihoodCollection
 	 * @param addMissingValues
 	 * @return
 	 */
-	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList, final Set<String> sampleNames,
+	CellCollectionSampleLikelihoodCollection processSNP(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
 			CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean addMissingValues) {
-		GenotypesContext gc = vc.getGenotypes(sampleNames);
-		Iterator<Genotype> gi = gc.iterator();
-		GenotypeGQFilter gf = new GenotypeGQFilter(gi, this.GQ_THRESHOLD);
-		char refAlleleBase = StringUtil.byteToChar(vc.getReference().getBases()[0]);
-
-		// Primitive implementation of grouping together the samples that have the same pair of alleles for this SNP.
-		// This way has many fewer objects created than groupBy.
-
-		// This array holds the first Genotype object encountered for a pair of alleles.  The index into the
-		// array is produced by getAllelesToGroupBy()
-		Arrays.fill(prototypeGenotypeForAllelePair, null);
-		// Don't bother clearing samplesForAllelePair globally.  Just clear the entries for allele pairs
-		// encountered for this SNP.
-
-		// Capture one Genotype object for each distinct pair of alleles, and get the list of
-		// sample names for each distinct pair of alleles.
-		for (final Genotype g: gf) {
-			final int compactAlleleRep = getAllelesToGroupBy(g);
-			if (prototypeGenotypeForAllelePair[compactAlleleRep] == null) {
-				prototypeGenotypeForAllelePair[compactAlleleRep] = g;
-				if (samplesForAllelePair[compactAlleleRep] == null) {
-					samplesForAllelePair[compactAlleleRep] = new ArrayList<>(sampleNames.size());
-				} else {
-					samplesForAllelePair[compactAlleleRep].clear();
-				}
-			}
-			samplesForAllelePair[compactAlleleRep].add(g.getSampleName());
-		}
-
-		// batch update all donors that have the same genotype.
-		// map allele pair to list of Genotype.
-		// then batch update likelihoods on the list of sample names.
-		// this would be a bad plan if we used genotype quality, where each sample could have a different genotype quality
-		// score.
-		for (int i = 0; i < NumCompactAlleleRepresentations; ++i) {
-			if (prototypeGenotypeForAllelePair[i] == null) {
-				continue;
-			}
-			final Genotype g = prototypeGenotypeForAllelePair[i];
-			byte[] a1Bases = g.getAllele(0).getBases();
-			byte[] a2Bases = g.getAllele(1).getBases();
-			char a1 = StringUtil.byteToChar(a1Bases[0]);
-			char a2 = StringUtil.byteToChar(a2Bases[0]);
-			final List<String> sampleNamesForAlleles = samplesForAllelePair[i];
-			// this isn't fully implemented yet so is disabled.
-			/*
-			 * Double genotypeProbability=null; if (USE_GENOTYPE_QUALITY) { Integer genotypeQuality = g.getGQ();
-			 * genotypeProbability=LikelihoodUtils.getInstance().phredScoreToErrorProbability(genotypeQuality.byteValue()); }
-			 */
-			// for this sample genotype, update all the cells where we have data.
-			for (SampleGenotypeProbabilities p : sgpList) {
-				likelihoodCollection.updatelikelihoods(p, sampleNamesForAlleles, a1, a2, null, refAlleleBase);
-			}
-
-		}
-
-		CloserUtil.close(gf);
-
-		// update number of SNPs and umis observed once per SNP in the VCF.
-		for (SampleGenotypeProbabilities p : sgpList)
-			likelihoodCollection.updateNumObservations(p);
-
-		// calculate the global penalty score. Optionally apply this score to donor likelihoods for a cell/snp where the donor
-		// does not have a genotype set.
-		likelihoodCollection = calculateMissingLikelihoodOptionallyApply(vc, sgpList, sampleNames, likelihoodCollection, addMissingValues);
+		// Also calculates the population-wide likelihood of the data, which is added to the global penalty score of each cell,
+		// and optionally applied to the donors that do not have a genotype set.
+		likelihoodCollection.addSnp(sgpList, vc, this.GQ_THRESHOLD, addMissingValues);
 		return likelihoodCollection;
-
-	}
-
-	/**
-	 * For a SNP, runs this process against all cells:
-	 * 
-	 * Calculates the population-wide likelihood score, computed as the weighted average likelihood of the hom/het/var
-	 * likelihoods weighted by all the donors at this SNP that have valid genotypes This population wide penalty score is
-	 * incremented for every cell Optionally, this score is used as the likelihood score for all donors that do not have a
-	 * valid genotype at this SNP.
-	 * 
-	 * @param vc                   The current SNP from the VCF
-	 * @param sgpList              The list of SNP pileups objects - one per cell.
-	 * @param sampleNames          The original set of samples to process from the VCF.
-	 * @param likelihoodCollection The set of likelihood scores that are iteratively computed. This object will be updated
-	 *                             and returned.
-	 * @param applyToMissingDonors Set to true to assign the population wide likelihood score to all donors that don't have
-	 *                             a genotype at this SNP.
-	 * @return The updated likelihood scores and other tracking metrics across snps / donors / cells.s
-	 */
-	CellCollectionSampleLikelihoodCollection calculateMissingLikelihoodOptionallyApply(final VariantContext vc, final List<SampleGenotypeProbabilities> sgpList,
-			final Set<String> sampleNames, final CellCollectionSampleLikelihoodCollection likelihoodCollection, boolean applyToMissingDonors) {
-
-		// this class simplifies out a lot of code that was here.
-		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, sampleNames, this.GQ_THRESHOLD);
-		Double genotypeProbability = null;
-
-		/*
-		 * if (this.USE_GENOTYPE_QUALITY) { // the mean of the genotype qualities? if (meanGenotypeQuality.getN()==0)
-		 * log.info("STOP"); double meanGQ=gm.getMeanGenotypeQuality();
-		 * genotypeProbability=LikelihoodUtils.getInstance().phredScoreToErrorProbability(Double.valueOf(meanGQ).byteValue()); }
-		 */
-
-		// The donors without a genotype at this SNP are the same for every cell, so compute them once.
-		final Collection<String> samplesNotObserved = applyToMissingDonors ? gm.getSamplesNotObserved() : null;
-
-		// for each cell, update the samples where we have no genotype assigned for this variant.
-		for (SampleGenotypeProbabilities p : sgpList) {
-			double globalPenaltyLogLikelihood = likelihoodCollection.getMissingLikelihood(p, gm.getRefAllele(), gm.getAltAllele(), gm.getRefCount(),
-					gm.getHetCount(), gm.getAltCount(), genotypeProbability);
-			likelihoodCollection.incrementGlobalPenaltyAllDonors(p, globalPenaltyLogLikelihood);
-			if (applyToMissingDonors)
-				likelihoodCollection.applyMissingLikelihoodToDonors(p, globalPenaltyLogLikelihood, samplesNotObserved);
-		}
-		return (likelihoodCollection);
 	}
 
 	private void writeVerboseOutputHeader(final List<String> sampleNames, final Map<String, String> answerKey, File contaminationMap,
@@ -819,7 +668,7 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		likelihoodCollection = processSNP(vc, sgpList, likelihoodCollection, ADD_MISSING_VALUES);
 
 		// get genotype information
-		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, sampleNames, this.GQ_THRESHOLD);
+		GenotypeCountMetrics gm = new GenotypeCountMetrics(vc, this.GQ_THRESHOLD);
 		double maf = gm.getMinorAlleleFrequency();
 
 		// each cell is one line for the same SNP.
@@ -909,6 +758,12 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		// log.info("SNP Interval" + sgpI.toString() + " VCF interval " + sgpVC.toString());
 		int cmp = IntervalTagComparator.compare(sgpI, sgpVC, dict);
 		return cmp;
+	}
+
+	int getLikelihoodThreads() {
+		if (this.LIKELIHOOD_THREADS != null)
+			return this.LIKELIHOOD_THREADS;
+		return this.NUM_THREADS < 4 ? 1 : this.NUM_THREADS / 2;
 	}
 
 	private int getBamDecodeThreads() {
@@ -1068,13 +923,13 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		private ObjectCounter<GenotypeType> genotypeCounts;
 		private Map<String, GenotypeType> genotypes;
 
-		public GenotypeCountMetrics(final VariantContext vc, final Collection<String> sampleNames, int genotypeQualityThreshold) {
+		/** Looks at all the samples of the VCF record. */
+		public GenotypeCountMetrics(final VariantContext vc, int genotypeQualityThreshold) {
 			this.genotypeQualityThreshold = genotypeQualityThreshold;
-			this.sampleNamesRequested = new HashSet<String>(sampleNames);
+			this.sampleNamesRequested = vc.getSampleNames();
 			this.genotypes = new HashMap<>();
 
-			GenotypesContext gc = vc.getGenotypes(sampleNamesRequested);
-			Iterator<Genotype> gi = gc.iterator();
+			Iterator<Genotype> gi = vc.getGenotypes().iterator();
 			GenotypeGQFilter gf = new GenotypeGQFilter(gi, genotypeQualityThreshold);
 
 			Mean meanGenotypeQuality = new Mean();
@@ -1179,9 +1034,9 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		VariantContextWriter vcfWriter = null;
 		if (this.VCF_OUTPUT != null) {
 			IOUtil.assertFileIsWritable(this.VCF_OUTPUT);
-			// With more than one thread, write on a background thread.  Records from ParallelVCFReader then have
-			// fully decoded genotypes, so the writer thread doesn't need to decode them.
-			vcfWriter = SampleAssignmentVCFUtils.getVCFWriter(vcfReader, this.VCF_OUTPUT, this.NUM_THREADS > 1);
+			// With more than one thread, write on other threads.  Records from ParallelVCFReader then have
+			// fully decoded genotypes, so the writer threads don't need to decode them.
+			vcfWriter = SampleAssignmentVCFUtils.getVCFWriter(vcfReader.getFileHeader().getSequenceDictionary(), this.VCF_OUTPUT, this.NUM_THREADS);
 			VCFHeader header = vcfReader.getFileHeader();
 			VCFHeader h2 = new VCFHeader(header.getMetaDataInInputOrder(), vcfSamples);
 			vcfWriter.writeHeader(h2);
@@ -1247,6 +1102,8 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 
 		if (NUM_THREADS < 1)
 			list.add("NUM_THREADS must be at least 1.");
+		if (LIKELIHOOD_THREADS != null && LIKELIHOOD_THREADS < 1)
+			list.add("LIKELIHOOD_THREADS must be at least 1.");
 		if (BAM_DECODE_THREADS != null && BAM_DECODE_THREADS < 1)
 			list.add("BAM_DECODE_THREADS must be at least 1.");
 
@@ -1258,4 +1115,67 @@ public class AssignCellsToSamples extends GeneFunctionCommandLineBase {
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}
 
+
+	/**
+	 * Adds the likelihoods of each SNP to the cells.  With one thread this is done at once, into the collection given.  With more,
+	 * the SNPs are cut into batches that likelihood threads add to partial collections of their own, and {@link #finish} adds the
+	 * partials into the collection given.
+	 */
+	private class LikelihoodAdder {
+		// A SNP and the pileups of the cells at it, waiting for a likelihood thread.
+		private record SnpPileups(VariantContext vc, List<SampleGenotypeProbabilities> pileups) { }
+
+		private final CellCollectionSampleLikelihoodCollection likelihoodCollection;
+		private final List<CellCollectionSampleLikelihoodCollection> partials = new ArrayList<>();
+		private final RoundRobinBatchExecutor<List<SnpPileups>> executor;
+		// The order the cells are first seen sets the order of the output rows.
+		private final Set<String> cellsInOrder = new LinkedHashSet<>();
+		private List<SnpPileups> batch = new ArrayList<>();
+
+		LikelihoodAdder(final CellCollectionSampleLikelihoodCollection likelihoodCollection, final boolean verboseOutput) {
+			this.likelihoodCollection = likelihoodCollection;
+			int likelihoodThreads = getLikelihoodThreads();
+			if (likelihoodThreads > 1 && verboseOutput) {
+				log.warn("LIKELIHOOD_THREADS is ignored when VERBOSE_OUTPUT is set.");
+				likelihoodThreads = 1;
+			}
+			log.info("Adding likelihoods on " + likelihoodThreads + " thread(s)");
+			if (likelihoodThreads == 1) {
+				this.executor = null;
+				return;
+			}
+			final List<Consumer<List<SnpPileups>>> workers = new ArrayList<>();
+			for (int i = 0; i < likelihoodThreads; i++) {
+				final CellCollectionSampleLikelihoodCollection partial = likelihoodCollection.newEmptyPartial();
+				this.partials.add(partial);
+				workers.add(snps -> snps.forEach(snp -> processSNP(snp.vc(), snp.pileups(), partial, ADD_MISSING_VALUES)));
+			}
+			this.executor = new RoundRobinBatchExecutor<>(workers, "AssignCellsLikelihood");
+		}
+
+		void add(final VariantContext vc, final List<SampleGenotypeProbabilities> pileups) {
+			if (this.executor == null) {
+				processSNP(vc, pileups, this.likelihoodCollection, ADD_MISSING_VALUES);
+				return;
+			}
+			// The likelihood threads read the genotypes, so they must not be decoded lazily by one of them.
+			vc.getGenotypes();
+			pileups.forEach(p -> this.cellsInOrder.add(p.getCell()));
+			this.batch.add(new SnpPileups(vc, pileups));
+			if (this.batch.size() == LIKELIHOOD_BATCH_SNPS) {
+				this.executor.submit(this.batch);
+				this.batch = new ArrayList<>();
+			}
+		}
+
+		/** Wait for the likelihood threads and add what they gathered into the collection. */
+		void finish() {
+			if (this.executor == null)
+				return;
+			if (!this.batch.isEmpty())
+				this.executor.submit(this.batch);
+			this.executor.close();
+			this.likelihoodCollection.addPartials(this.partials, this.cellsInOrder);
+		}
+	}
 }

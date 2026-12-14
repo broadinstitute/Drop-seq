@@ -56,9 +56,18 @@ public class GenotypeGQFilter extends FilteredIterator <Genotype> {
 
 	@Override
 	public boolean filterOut(final Genotype rec) {
+		return filterOut(rec, GQThreshold, filterUncalled);
+	}
+
+	/**
+	 * The test of this filter, for code that has no iterator to filter.
+	 * @param genotypeQualityThreshold genotypes with a quality below this are filtered out
+	 * @param filterUncalled if true, genotypes that are not called are filtered out
+	 * @return true if the genotype is filtered out
+	 */
+	public static boolean filterOut(final Genotype rec, final int genotypeQualityThreshold, final boolean filterUncalled) {
 		if (!rec.isCalled() & filterUncalled) return true;
-		boolean flag = (rec.getGQ()<GQThreshold);
-		return flag;
+		return rec.getGQ()<genotypeQualityThreshold;
 	}
 	
 }

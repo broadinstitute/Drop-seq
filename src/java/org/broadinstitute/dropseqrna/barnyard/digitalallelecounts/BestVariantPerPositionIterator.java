@@ -5,6 +5,7 @@ import htsjdk.samtools.util.IterableOnceIterator;
 import htsjdk.variant.variantcontext.VariantContext;
 import org.broadinstitute.dropseqrna.utils.GroupingIterator;
 
+import java.io.IOException;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
@@ -34,6 +35,12 @@ public class BestVariantPerPositionIterator extends IterableOnceIterator<Variant
 	@Override
 	public VariantContext next() {
 		return getBestVC(groupingIterator.next());
+	}
+
+	/** Closes the underlying iterator. */
+	@Override
+	public void close() throws IOException {
+		groupingIterator.close();
 	}
 
 	/**

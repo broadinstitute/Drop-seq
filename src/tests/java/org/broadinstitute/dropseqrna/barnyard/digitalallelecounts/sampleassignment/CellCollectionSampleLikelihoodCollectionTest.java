@@ -26,6 +26,11 @@ package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.sampleassignm
 import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.util.Interval;
 import htsjdk.samtools.util.IntervalList;
+import htsjdk.variant.variantcontext.Allele;
+import htsjdk.variant.variantcontext.Genotype;
+import htsjdk.variant.variantcontext.GenotypeBuilder;
+import htsjdk.variant.variantcontext.VariantContext;
+import htsjdk.variant.variantcontext.VariantContextBuilder;
 import org.broadinstitute.dropseqrna.annotation.functionaldata.FunctionalDataProcessorStrategy;
 import org.broadinstitute.dropseqrna.barnyard.GeneFunctionCommandLineBase;
 import org.testng.Assert;
@@ -35,6 +40,7 @@ import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.SNPUMIBasePile
 import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.SortOrder;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamHeaderAndIterator;
 import org.broadinstitute.dropseqrna.utils.readiterators.StrandStrategy;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 import picard.annotation.LocusFunction;
 
@@ -189,6 +195,149 @@ public class CellCollectionSampleLikelihoodCollectionTest {
 
 
 
+		return result;
+	}
+
+	@DataProvider(name = "addSnpModes")
+	public Object[][] addSnpModes() {
+		final List<Object[]> modes = new ArrayList<>();
+		for (final boolean reordered : new boolean[]{false, true})
+			for (final boolean contamination : new boolean[]{false, true})
+				for (final boolean applyMissing : new boolean[]{false, true})
+					modes.add(new Object[]{contamination, applyMissing, reordered});
+		return modes.toArray(new Object[0][]);
+	}
+
+	/**
+	 * addSnp must give exactly the same likelihoods (bit for bit), global penalties, SNP and UMI counts and cell order as the
+	 * step by step updates it replaces, with a fixed error rate or with contamination and minor allele frequencies,
+	 * and with and without applying the missing-data likelihood to the donors without a genotype.
+	 */
+	@Test(dataProvider = "addSnpModes")
+	public void testAddSnpMatchesStepByStepUpdates(final boolean contamination, final boolean applyMissing, final boolean genotypesReordered) {
+		final List<String> barcodes = Arrays.asList("ATCAGGGACAGA", "TTGCCTTACGCG");
+		final Map<Interval, List<SampleGenotypeProbabilities>> pileupsBySnp = new LinkedHashMap<>();
+		final SampleGenotypeProbabilitiesIterator iter = prepIterFromFile(barcodes, 1);
+		while (iter.hasNext()) {
+			final SampleGenotypeProbabilities p = iter.next();
+			pileupsBySnp.computeIfAbsent(p.getSNPInterval(), i -> new ArrayList<>()).add(p);
+		}
+		Assert.assertFalse(pileupsBySnp.isEmpty());
+
+		final List<String> donors = Arrays.asList("d1", "d2", "d3", "d4", "d5");
+		final Map<String, Double> cellContamination = new HashMap<>();
+		cellContamination.put("ATCAGGGACAGA", 0.05);
+		cellContamination.put("TTGCCTTACGCG", 0.1);
+		final Map<Interval, Double> maf = new HashMap<>();
+		for (final Interval i : pileupsBySnp.keySet())
+			maf.put(i, 0.3);
+		final CellCollectionSampleLikelihoodCollection expected = contamination
+				? new CellCollectionSampleLikelihoodCollection(cellContamination, maf, donors)
+				: new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+		final CellCollectionSampleLikelihoodCollection actual = contamination
+				? new CellCollectionSampleLikelihoodCollection(cellContamination, maf, donors)
+				: new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+
+		// d1,d2 are A/A, d3 is A/G, d4 is G/A, d5 has no genotype.
+		final List<String> homRef = Arrays.asList("d1", "d2");
+		final List<String> het = Arrays.asList("d3");
+		final List<String> hetReversed = Arrays.asList("d4");
+		final List<String> notObserved = Arrays.asList("d5");
+		final Allele ref = Allele.create("A", true);
+		final Allele alt = Allele.create("G", false);
+		final List<Genotype> genotypes = new ArrayList<>(Arrays.asList(
+				new GenotypeBuilder("d1", Arrays.asList(ref, ref)).GQ(99).make(),
+				new GenotypeBuilder("d2", Arrays.asList(ref, ref)).GQ(99).make(),
+				new GenotypeBuilder("d3", Arrays.asList(ref, alt)).GQ(99).make(),
+				new GenotypeBuilder("d4", Arrays.asList(alt, ref)).GQ(99).make(),
+				new GenotypeBuilder("d5", Arrays.asList(Allele.NO_CALL, Allele.NO_CALL)).make()));
+		// the genotypes need not be in the order of the donors
+		if (genotypesReordered)
+			Collections.rotate(genotypes, 2);
+		final VariantContext vc = new VariantContextBuilder("test", "1", 100, 100, Arrays.asList(ref, alt)).genotypes(genotypes).make();
+
+		for (final List<SampleGenotypeProbabilities> pileups : pileupsBySnp.values()) {
+			for (final SampleGenotypeProbabilities p : pileups) {
+				expected.updatelikelihoods(p, homRef, 'A', 'A', null, 'A');
+			}
+			for (final SampleGenotypeProbabilities p : pileups)
+				expected.updatelikelihoods(p, het, 'A', 'G', null, 'A');
+			for (final SampleGenotypeProbabilities p : pileups)
+				expected.updatelikelihoods(p, hetReversed, 'G', 'A', null, 'A');
+			for (final SampleGenotypeProbabilities p : pileups)
+				expected.updateNumObservations(p);
+			for (final SampleGenotypeProbabilities p : pileups) {
+				final double missing = expected.getMissingLikelihood(p, 'A', 'G', 2, 2, 0, null);
+				expected.incrementGlobalPenaltyAllDonors(p, missing);
+				if (applyMissing)
+					expected.applyMissingLikelihoodToDonors(p, missing, notObserved);
+			}
+			actual.addSnp(pileups, vc, 0, applyMissing);
+		}
+
+		Assert.assertEquals(new ArrayList<>(actual.getCellBarcodes()), new ArrayList<>(expected.getCellBarcodes()));
+		Assert.assertEquals(actual.getCellBarcodes().size(), barcodes.size());
+		for (final String cell : expected.getCellBarcodes()) {
+			final CellSampleLikelihoodCollection e = expected.getLikelihoodCollection(cell);
+			final CellSampleLikelihoodCollection a = actual.getLikelihoodCollection(cell);
+			Assert.assertEquals(a.getNumSNPs(), e.getNumSNPs());
+			Assert.assertEquals(a.getNumUMIs(), e.getNumUMIs());
+			Assert.assertEquals(Double.doubleToLongBits(a.getGlobalPenaltyScore()), Double.doubleToLongBits(e.getGlobalPenaltyScore()));
+			for (final String donor : donors)
+				Assert.assertEquals(Double.doubleToLongBits(a.getLoglikelihood(donor)), Double.doubleToLongBits(e.getLoglikelihood(donor)),
+						"cell " + cell + " donor " + donor);
+		}
+	}
+
+	/**
+	 * SNPs added to several partial collections, in turn, and then added together give the same cells, in the same order,
+	 * as adding all of them to one collection.  The sums are made in a different order, so they are only close.
+	 */
+	@Test
+	public void testAddPartialsMatchesSingleCollection() {
+		final List<String> barcodes = Arrays.asList("ATCAGGGACAGA", "TTGCCTTACGCG");
+		final List<List<SampleGenotypeProbabilities>> pileupsBySnp = new ArrayList<>(pileupsBySnp(barcodes).values());
+		final List<String> donors = Arrays.asList("d1", "d2", "d3");
+		final Allele ref = Allele.create("A", true);
+		final Allele alt = Allele.create("G", false);
+		final VariantContext vc = new VariantContextBuilder("test", "1", 100, 100, Arrays.asList(ref, alt)).genotypes(
+				new GenotypeBuilder("d1", Arrays.asList(ref, ref)).GQ(99).make(),
+				new GenotypeBuilder("d2", Arrays.asList(ref, alt)).GQ(99).make(),
+				new GenotypeBuilder("d3", Arrays.asList(Allele.NO_CALL, Allele.NO_CALL)).make()).make();
+
+		final CellCollectionSampleLikelihoodCollection expected = new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+		final CellCollectionSampleLikelihoodCollection actual = new CellCollectionSampleLikelihoodCollection(0.1, null, donors);
+		final List<CellCollectionSampleLikelihoodCollection> partials = new ArrayList<>();
+		for (int i = 0; i < 3; i++)
+			partials.add(actual.newEmptyPartial());
+		final Set<String> cellsInOrder = new LinkedHashSet<>();
+		for (int i = 0; i < pileupsBySnp.size(); i++) {
+			expected.addSnp(pileupsBySnp.get(i), vc, 0, true);
+			partials.get(i % partials.size()).addSnp(pileupsBySnp.get(i), vc, 0, true);
+			pileupsBySnp.get(i).forEach(p -> cellsInOrder.add(p.getCell()));
+		}
+		actual.addPartials(partials, cellsInOrder);
+
+		Assert.assertEquals(new ArrayList<>(actual.getCellBarcodes()), new ArrayList<>(expected.getCellBarcodes()));
+		Assert.assertEquals(actual.getCellBarcodes().size(), barcodes.size());
+		for (final String cell : expected.getCellBarcodes()) {
+			final CellSampleLikelihoodCollection e = expected.getLikelihoodCollection(cell);
+			final CellSampleLikelihoodCollection a = actual.getLikelihoodCollection(cell);
+			Assert.assertEquals(a.getNumSNPs(), e.getNumSNPs());
+			Assert.assertEquals(a.getNumUMIs(), e.getNumUMIs());
+			Assert.assertEquals(a.getGlobalPenaltyScore(), e.getGlobalPenaltyScore(), 1e-9);
+			for (final String donor : donors)
+				Assert.assertEquals(a.getLoglikelihood(donor), e.getLoglikelihood(donor), 1e-9);
+		}
+	}
+
+	private Map<Interval, List<SampleGenotypeProbabilities>> pileupsBySnp(final List<String> barcodes) {
+		final Map<Interval, List<SampleGenotypeProbabilities>> result = new LinkedHashMap<>();
+		final SampleGenotypeProbabilitiesIterator iter = prepIterFromFile(barcodes, 1);
+		while (iter.hasNext()) {
+			final SampleGenotypeProbabilities p = iter.next();
+			result.computeIfAbsent(p.getSNPInterval(), i -> new ArrayList<>()).add(p);
+		}
 		return result;
 	}
 
