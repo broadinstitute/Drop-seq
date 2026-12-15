@@ -43,7 +43,8 @@ public class VariantData {
 	private final List<GenotypeType> genotypes;
 	private final Double missingDataPenality;
 	private final Double maximumObservationProbability;
-	private final double [] [] allLikes;
+	// The likelihood of each UMI's base under genotype one and genotype two, side by side: UMI i is at 2*i and 2*i+1.
+	private final double [] allLikes;
 	private final Double minorAlleleFrequency;
 	private final Double contamination;
 	
@@ -118,14 +119,16 @@ public class VariantData {
 	/**
 	 * Since the genotype states, ref/alt allele, and bases/qualities are fixed, compute the likelihood of each genotype for each UMI pileup base observed.
 	 * 
-	 * @return A 2d matrix.  The first dimension is 1 base of the UMI pileup.  The second dimension contains the likelihoods for the genotypes given the UMI base/quality.
+	 * @return The likelihoods of the two genotypes for each base of the UMI pileup, one base after the other: base i is at 2*i (genotype one) and 2*i+1 (genotype two).
 	 */
-	private double [] [] precomputeLikelihoods () {
-		double [] [] allLikes = new double [bases.size()] [genotypes.size()];
+	private double [] precomputeLikelihoods () {
+		double [] allLikes = new double [2*bases.size()];
 		for (int i=0; i<bases.size(); i++) {
 			//TODO: add in contamination calculations
-			allLikes[i] = LikelihoodUtils.getInstance().getLikelihoodManyObservations(this.refAllele, this.altAllele, this.genotypes, this.bases.get(i), this.qualities.get(i),
+			double [] likes = LikelihoodUtils.getInstance().getLikelihoodManyObservations(this.refAllele, this.altAllele, this.genotypes, this.bases.get(i), this.qualities.get(i),
 					this.missingDataPenality, null, this.maximumObservationProbability, this.minorAlleleFrequency, this.contamination);
+			allLikes[2*i]=likes[0];
+			allLikes[2*i+1]=likes[1];
 		}
 		return (allLikes);
 		
@@ -228,14 +231,11 @@ public class VariantData {
 		return result;
 	}
 
+	/**
+	 * The log10 likelihood of all the UMIs of this SNP when the cell is a mixture of genotype one (fraction mixture) and genotype two (1-mixture).
+	 */
 	public double getLogLikelihood(final double mixture) {
-		List<Double> mixtures = Arrays.asList(mixture, 1-mixture);
-//		double perSNP = LikelihoodUtils.getInstance()
-//				.getLogLikelihoodMixedModel(refAllele, altAllele, genotypes,
-//						mixtures, bases, qualities, missingDataPenality, null, maximumObservationProbability);
-		double perSNP = LikelihoodUtils.getInstance().getLogLikelihoodMixedModel(this.allLikes, mixtures);
-//		if (Math.abs(perSNP-perSNP2)>0.001)
-//			System.out.println("STOP");
+		final double perSNP = LikelihoodUtils.getInstance().getLogLikelihoodMixedModel(this.allLikes, mixture);
 		if (Double.isNaN(perSNP))
 			throw new IllegalStateException("Likelihood result can't be NaN");
 		return perSNP;

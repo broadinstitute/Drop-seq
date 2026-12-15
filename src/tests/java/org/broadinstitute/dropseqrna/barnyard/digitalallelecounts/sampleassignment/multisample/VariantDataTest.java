@@ -23,6 +23,10 @@
  */
 package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.sampleassignment.multisample;
 
+import java.util.Arrays;
+import java.util.List;
+
+import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.LikelihoodUtils;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 
@@ -79,5 +83,26 @@ public class VariantDataTest {
 		Assert.assertEquals(impossibleOne, 2);
 		Assert.assertEquals(impossibleTwo, 0);
 
+	}
+
+	@Test
+	// The flat likelihood loop must give exactly the same bits as the library's mixed model over the per-UMI likelihoods.
+	public void testLogLikelihoodIsTheLibraryMixedModel () {
+		final char [] bases = {'A', 'A', 'T', 'T', 'T', 'A', 'C', 'T', 'A', 'T', 'T'};
+		final int [] qualities = {10, 37, 20, 30, 12, 40, 33, 8, 25, 31, 2};
+		final double maf = 0.3;
+		final double contamination = 0.05;
+		for (final GenotypeType [] g : new GenotypeType [] [] {{GenotypeType.HOM_REF, GenotypeType.HET}, {GenotypeType.HOM_VAR, GenotypeType.HOM_REF}, {GenotypeType.HET, GenotypeType.NO_CALL}}) {
+			final VariantData vd = new VariantData(new Interval("chr1", 1, 1), 'A', 'T', g[0], g[1], bases, qualities, 0.1, 0.5, contamination, maf);
+			final double [] [] likes = new double [bases.length] [];
+			for (int i=0; i<bases.length; i++)
+				likes[i] = LikelihoodUtils.getInstance().getLikelihoodManyObservations((byte) 'A', (byte) 'T', Arrays.asList(g[0], g[1]), (byte) bases[i], (byte) qualities[i],
+						0.1, null, 0.5, maf, contamination);
+			for (final double mixture : new double [] {0, 1, 0.5, 0.8, 0.1, 1e-5, 0.123456789, 1/3d, 0.999999}) {
+				final List<Double> mixtures = Arrays.asList(mixture, 1-mixture);
+				final double expected = LikelihoodUtils.getInstance().getLogLikelihoodMixedModel(likes, mixtures);
+				Assert.assertEquals(Double.doubleToLongBits(vd.getLogLikelihood(mixture)), Double.doubleToLongBits(expected), "mixture " + mixture);
+			}
+		}
 	}
 }
