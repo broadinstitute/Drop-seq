@@ -29,6 +29,8 @@ import htsjdk.samtools.SamFiles;
 import htsjdk.samtools.SamReaderFactory;
 import htsjdk.samtools.util.*;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.ArgumentCollection;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.cmdline.CustomCommandLineValidationHelper;
@@ -93,8 +95,15 @@ extends CommandLineProgram {
         if (NUM_THREADS < 1) {
             errors.add("NUM_THREADS must be at least 1.");
         }
+        if (WRITER_THREADS < 1) {
+            errors.add("WRITER_THREADS must be at least 1.");
+        }
         return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), errors);
     }
+
+    @Hidden
+    @Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+    public int WRITER_THREADS = 1;
 
     @Override
     protected int doWork() {
@@ -124,7 +133,10 @@ extends CommandLineProgram {
                 SamReaderFactory.makeDefault(), Math.max(1, NUM_THREADS - 1));
         log.info("Writing output: ", NUM_THREADS > 1 ? "async IO, separate writer thread" :
                 "synchronous IO, calling thread");
-        final SAMFileWriter samFileWriter = new SAMFileWriterFactory().setCreateIndex(CREATE_INDEX).
+        final SAMFileWriter samFileWriter = WRITER_THREADS > 1
+                ? ParallelBamWriter.open(headerAndIterator.header, true, OUTPUT, WRITER_THREADS,
+                        IOUtil.getCompressionLevel(), CREATE_INDEX, false)
+                : new SAMFileWriterFactory().setCreateIndex(CREATE_INDEX).
                 setUseAsyncIo(NUM_THREADS > 1).
                 makeSAMOrBAMWriter(headerAndIterator.header, true, OUTPUT);
 

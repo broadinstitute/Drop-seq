@@ -35,6 +35,8 @@ import java.util.regex.Pattern;
 
 import htsjdk.samtools.util.*;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.barnyard.DigitalExpression;
 import org.broadinstitute.dropseqrna.barnyard.DigitalExpression.DESummary;
@@ -140,6 +142,18 @@ public class FilterBam extends CommandLineProgram{
 		REF_SOFT_MATCHED_RETAINED, REF_SOFT_MATCHED_REJECTED, REF_HARD_MATCHED_RETAINED, REF_HARD_MATCHED_REJECTED
 	}
 	
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
+	@Override
+	protected String[] customCommandLineValidation() {
+		if (WRITER_THREADS < 1) {
+			return new String[] { "WRITER_THREADS must be at least 1." };
+		}
+		return super.customCommandLineValidation();
+	}
+
 	@Override
 	protected int doWork() {
 		INPUT = FileListParsingUtils.expandFileList(INPUT);
@@ -150,7 +164,9 @@ public class FilterBam extends CommandLineProgram{
 
 		SAMFileHeader fileHeader = editSequenceDictionary(samHeaderAndIterator.header.clone());
 		SamHeaderUtil.addPgRecord(fileHeader, this);
-		SAMFileWriter out = new SAMFileWriterFactory().makeSAMOrBAMWriter(fileHeader, true, OUTPUT);
+		SAMFileWriter out = WRITER_THREADS > 1
+				? ParallelBamWriter.open(fileHeader, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(fileHeader, true, OUTPUT);
 		ProgressLogger progLog=new ProgressLogger(log);
 
 		final boolean sequencesRemoved = fileHeader.getSequenceDictionary().getSequences().size() != samHeaderAndIterator.header.getSequenceDictionary().getSequences().size();

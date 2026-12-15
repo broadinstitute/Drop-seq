@@ -28,6 +28,7 @@ import htsjdk.samtools.metrics.MetricBase;
 import htsjdk.samtools.metrics.MetricsFile;
 import htsjdk.samtools.util.*;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.dropseqrna.annotation.GeneAnnotationReader;
@@ -126,9 +127,14 @@ public class TagReadWithGeneFunction extends CommandLineProgram {
 	protected String[] customCommandLineValidation() {
 		final List<String> errors = new ArrayList<>();
 		if (NUM_THREADS < 1) errors.add("NUM_THREADS must be at least 1: " + NUM_THREADS);
+		if (WRITER_THREADS < 1) errors.add("WRITER_THREADS must be at least 1: " + WRITER_THREADS);
 		if (BATCH_SIZE < 1) errors.add("BATCH_SIZE must be at least 1: " + BATCH_SIZE);
 		return errors.isEmpty() ? super.customCommandLineValidation() : errors.toArray(new String[0]);
 	}
+
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
 
 	@Override
 	protected int doWork() {
@@ -145,7 +151,9 @@ public class TagReadWithGeneFunction extends CommandLineProgram {
 
         final OverlapDetector<Gene> geneOverlapDetector = GeneAnnotationReader.loadAnnotationsFile(ANNOTATIONS_FILE, bamDict,
 				VALIDATION_STRINGENCY);
-        SAMFileWriter writer= new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
+        SAMFileWriter writer= WRITER_THREADS > 1
+				? ParallelBamWriter.open(header, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
 
         if (NUM_THREADS == 1)
         	tagReads(inputSam, writer, geneOverlapDetector);

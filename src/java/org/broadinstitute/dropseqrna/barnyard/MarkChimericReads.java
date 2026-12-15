@@ -33,6 +33,7 @@ import htsjdk.samtools.metrics.MetricsFile;
 import htsjdk.samtools.util.*;
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.annotation.functionaldata.FunctionalData;
 import org.broadinstitute.dropseqrna.barnyard.ChimericUmi.CHIMERIC_STRATEGY;
@@ -44,6 +45,7 @@ import org.broadinstitute.dropseqrna.utils.ObjectCounter;
 import org.broadinstitute.dropseqrna.utils.OutputWriterUtil;
 import org.broadinstitute.dropseqrna.utils.SamHeaderUtil;
 import org.broadinstitute.dropseqrna.utils.StringInterner;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.dropseqrna.utils.readiterators.GeneFunctionProcessor;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamFileMergeUtil;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamHeaderAndIterator;
@@ -113,6 +115,11 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 	@Argument(doc = "Number of threads used to read and decode the input BAM, in both passes.  With more than 1, the output BAM is also written on a separate thread.")
 	public int NUM_THREADS = 1;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 uses the htsjdk writer (on its own thread if NUM_THREADS > 1).  "
+			+ "More than 1 uses ParallelBamWriter; the output has the same records but different compressed block boundaries.")
+	public int WRITER_THREADS = 1;
+
 	@Override
 	protected String[] customCommandLineValidation() {
 		if (OUTPUT != null) {
@@ -128,6 +135,9 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 		}
 		if (NUM_THREADS < 1) {
 			list.add("NUM_THREADS must be at least 1.");
+		}
+		if (WRITER_THREADS < 1) {
+			list.add("WRITER_THREADS must be at least 1.");
 		}
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}
@@ -154,7 +164,9 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 		long numMarked = 0;
 		SamHeaderAndIterator headerAndIter = SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT), false, SamReaderFactory.makeDefault(), NUM_THREADS);
 		SamHeaderUtil.addPgRecord(headerAndIter.header, this);
-		SAMFileWriter out = new SAMFileWriterFactory().setUseAsyncIo(NUM_THREADS > 1).makeSAMOrBAMWriter(headerAndIter.header, true, OUTPUT);
+		final SAMFileWriter out = WRITER_THREADS > 1
+				? ParallelBamWriter.open(headerAndIter.header, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().setUseAsyncIo(NUM_THREADS > 1).makeSAMOrBAMWriter(headerAndIter.header, true, OUTPUT);
 		ProgressLogger progLog = new ProgressLogger(log, 1000000, "marked");
 		log.info("Marking chimeric UMIs in BAM");
 		for (final SAMRecord rec : new IterableAdapter<>(headerAndIter.iterator)) {

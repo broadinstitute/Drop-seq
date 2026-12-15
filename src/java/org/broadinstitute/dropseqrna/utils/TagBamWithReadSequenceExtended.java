@@ -28,6 +28,8 @@ import htsjdk.samtools.SAMFileHeader.SortOrder;
 import htsjdk.samtools.util.*;
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
 import org.broadinstitute.dropseqrna.utils.BaseQualityFilter.FailedBaseMetric;
@@ -107,6 +109,18 @@ public class TagBamWithReadSequenceExtended extends CommandLineProgram {
 	@Argument(doc="Set to false to process each read separately rather than processing a pair of reads together.")
 	public boolean PAIRED_MODE = true;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
+	@Override
+	protected String[] customCommandLineValidation() {
+		if (WRITER_THREADS < 1) {
+			return new String[] { "WRITER_THREADS must be at least 1." };
+		}
+		return super.customCommandLineValidation();
+	}
+
 	@Override
 	protected int doWork() {
 		if (this.TAG_BARCODED_READ && this.DISCARD_READ) {
@@ -128,7 +142,9 @@ public class TagBamWithReadSequenceExtended extends CommandLineProgram {
 		SamHeaderUtil.addPgRecord(h, this);
 		// only assume reads are correctly sorted for output if the input BAM is queryname sorted.
 		boolean assumeSorted = ALLOW_UNSORTED || h.getSortOrder().equals(SortOrder.queryname);
-		SAMFileWriter writer= new SAMFileWriterFactory().makeSAMOrBAMWriter(h, assumeSorted, OUTPUT);
+		SAMFileWriter writer= WRITER_THREADS > 1
+				? ParallelBamWriter.open(h, assumeSorted, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(h, assumeSorted, OUTPUT);
 
 		List<BaseRange> baseRanges = BaseRange.parseBaseRange(this.BASE_RANGE);
 
