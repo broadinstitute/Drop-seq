@@ -118,7 +118,7 @@ public class VariantDataFactory {
 		}
 		
 		// this only works in parallel if the allele freqs in the genotype matrix are precomputed.
-		List<VariantData> d= this.allProbs.parallelStream().map(x -> getVariantData(x, sampleOne, sampleTwo)).filter(x -> x!=null).collect(Collectors.toList());
+		List<VariantData> d= this.allProbs.stream().map(x -> getVariantData(x, sampleOne, sampleTwo)).filter(x -> x!=null).collect(Collectors.toList());
 		VariantDataCollection result = new VariantDataCollection(d, sampleOne, sampleTwo, this.cell);
 		return result;				
 	}
