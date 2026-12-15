@@ -108,7 +108,31 @@ public class DetectDoubletsTest {
 	@Test (enabled=true)
 	// I'm not sure why "big" is a much smaller data set than "small", but it is.
 	public void testBig () throws IOException {
+		runBig(1);
+	}
+
+	@Test
+	// The same case with the VCF decoded on several threads and the BAM on two: same output.
+	public void testBigThreaded () throws IOException {
+		runBig(4);
+	}
+
+	@Test
+	public void testNumThreadsMustBePositive () {
+		final DetectDoublets dd = new DetectDoublets();
+		dd.INPUT_BAM = Collections.singletonList(new PicardHtsPath(new File(TESTDATA_DIR, "TTTGCGCGGAGC:ATTGTTTAGGAG_retagged.bam")));
+		dd.VCF = new PicardHtsPath(new File(TESTDATA_DIR, "TTTGCGCGGAGC:ATTGTTTAGGAG.vcf"));
+		dd.SINGLE_DONOR_LIKELIHOOD_FILE = new File(TESTDATA_DIR, "TTTGCGCGGAGC:ATTGTTTAGGAG.sampleAssignments.txt");
+		dd.CELL_BC_FILE = new File(TESTDATA_DIR, "TTTGCGCGGAGC:ATTGTTTAGGAG_retagged.cellBarcodes.txt");
+		dd.SAMPLE_FILE = new File(TESTDATA_DIR, "donors.txt");
+		dd.OUTPUT = new File(TESTDATA_DIR, "unused_output.txt");
+		dd.NUM_THREADS = 0;
+		Assert.assertNotNull(dd.customCommandLineValidation());
+	}
+
+	private void runBig (final int numThreads) throws IOException {
 		DetectDoublets assigner = new DetectDoublets();
+		assigner.NUM_THREADS = numThreads;
 		File EXPECTED_OUTPUT=new File(TESTDATA_DIR, "TEST_TTTGCGCGGAGC:ATTGTTTAGGAG.sampleAssignments.txt.unguided_donors.txt");
 		File EXPECTED_PAIR_OUTPUT=new File(TESTDATA_DIR, "TEST_TTTGCGCGGAGC:ATTGTTTAGGAG.sampleAssignments.unguided.perDonor.txt");
 		File EXPECTED_PER_SNP_OUTPUT=new File(TESTDATA_DIR, "TEST_TTTGCGCGGAGC:ATTGTTTAGGAG.sampleAssignments.unguided.perSNP.txt.gz");

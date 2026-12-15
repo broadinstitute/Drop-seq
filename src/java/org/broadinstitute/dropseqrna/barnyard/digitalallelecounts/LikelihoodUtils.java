@@ -38,7 +38,8 @@ import java.util.List;
 public class LikelihoodUtils {
 
 
-	private static LikelihoodUtils instance = null;
+	// Created when the class is loaded, so getInstance() needs no lock: it is called for every SNP of every likelihood evaluation, from many threads.
+	private static final LikelihoodUtils instance = new LikelihoodUtils();
 	// holds a list of phred to probability scores, ie: 10->0.9, 20->0.99, 30->0.999, etc.
 	private final double [] phredToProbability;
 
@@ -47,10 +48,7 @@ public class LikelihoodUtils {
 		Arrays.fill(phredToProbability, -1d);
 	}
 
-	public static synchronized LikelihoodUtils getInstance() {
-        if (instance == null) 
-			instance = new LikelihoodUtils();
-
+	public static LikelihoodUtils getInstance() {
         return instance;
     }
 
@@ -230,6 +228,34 @@ public class LikelihoodUtils {
 	 * a vector that sums to 1.
 	 * @return The likelihood across all UMIs for donors at these mixing proportions.
 	 */
+	/**
+	 * As {@link #getLogLikelihoodMixedModel(double[][], List)} for exactly two donors, with the likelihoods of all the UMIs in one array and
+	 * the mixture as a plain number, so nothing is allocated or boxed per call.  This is the innermost loop of the mixture optimizer.
+	 * The operations, and their order, are those of {@link #getLikelihoodMixedModel(double[], List)} with the mixture list [mixture, 1-mixture],
+	 * so the result is exactly the same.
+	 *
+	 * @param likelihoods the likelihoods of the UMIs, two per UMI: donor one then donor two, so UMI i is at 2*i and 2*i+1.
+	 * @param mixture the fraction of donor one.  Donor two has 1-mixture.
+	 * @return The log10 likelihood across all UMIs.
+	 */
+	public double getLogLikelihoodMixedModel (final double [] likelihoods, final double mixture) {
+		if (likelihoods.length%2!=0)
+			throw new IllegalArgumentException("likelihoods must hold two values per UMI.");
+		final double other = 1-mixture;
+		double sumMixture=0;
+		sumMixture+=mixture;
+		sumMixture+=other;
+		double result=0;
+		for (int i=0; i<likelihoods.length; i+=2) {
+			double likelihood=0;
+			likelihood+=likelihoods[i]*mixture;
+			likelihood+=likelihoods[i+1]*other;
+			likelihood=likelihood/sumMixture;
+			result+=Math.log10(likelihood);
+		}
+		return result;
+	}
+
 	public double getLogLikelihoodMixedModel (double [] [] likelihoods, final List<Double> mixture) {
 
 		if (likelihoods[0].length!=mixture.size())
