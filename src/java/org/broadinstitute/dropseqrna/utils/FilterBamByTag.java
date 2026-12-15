@@ -31,6 +31,8 @@ import java.util.List;
 import java.util.Set;
 
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
 import org.broadinstitute.dropseqrna.utils.modularfileparser.DelimiterParser;
@@ -96,6 +98,18 @@ public class FilterBamByTag extends CommandLineProgram {
 			"  If set to a value >= 1, the program will fail if fewer than this many reads pass filters.", optional = true)
 	public Double PASSING_READ_THRESHOLD;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
+	@Override
+	protected String[] customCommandLineValidation() {
+		if (WRITER_THREADS < 1) {
+			return new String[] { "WRITER_THREADS must be at least 1." };
+		}
+		return super.customCommandLineValidation();
+	}
+
 	@Override
 	protected int doWork() {
 		if (TAG_VALUES_FILE == null && TAG_VALUE==null) {
@@ -121,7 +135,9 @@ public class FilterBamByTag extends CommandLineProgram {
 
 		final SamHeaderAndIterator headerAndIter =
 				SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(INPUT), false, SamReaderFactory.makeDefault());
-		SAMFileWriter out = new SAMFileWriterFactory().makeSAMOrBAMWriter(headerAndIter.header, true, OUTPUT);
+		SAMFileWriter out = WRITER_THREADS > 1
+				? ParallelBamWriter.open(headerAndIter.header, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(headerAndIter.header, true, OUTPUT);
 
 		if (!this.PAIRED_MODE)
 			processUnpairedMode(headerAndIter, out, values, this.SUMMARY, this.TAG_COUNTS_FILE, MINIMUM_MAPPING_QUALITY, ALLOW_PARTIAL_MATCH);
@@ -210,20 +226,21 @@ public class FilterBamByTag extends CommandLineProgram {
 				// if in accept tag mode, if either read shouldn't be filterd accept the pair
 				// if in reject mode, if both reads shouldn't be filtered to accept the pair.
 				if ((!filterFlag1 || !filterFlag2 & this.ACCEPT_TAG) || (!filterFlag1 && !filterFlag2 & !this.ACCEPT_TAG)) {
-					out.addAlignment(r1);
-					out.addAlignment(r2);
 					m.READS_ACCEPTED+=2;
 					m.incrementTagAccepted(getTagValue(r1.getAttribute(this.TAG)));
 					m.incrementTagAccepted(getTagValue(r2.getAttribute(this.TAG)));
+					// the writer may encode on another thread, so do not touch the reads after handing them over.
+					out.addAlignment(r1);
+					out.addAlignment(r2);
 				} else { 
 					m.READS_REJECTED+=2;
 					m.incrementTagRejected(getTagValue(r1.getAttribute(this.TAG)));
 					m.incrementTagRejected(getTagValue(r2.getAttribute(this.TAG)));
 				}
 			} else if (!filterFlag1) {
-				out.addAlignment(r1);
 				m.READS_ACCEPTED++;
 				m.incrementTagAccepted(getTagValue(r1.getAttribute(this.TAG)));
+				out.addAlignment(r1);
 			} else {
 				m.READS_REJECTED++;
 				m.incrementTagRejected(getTagValue(r1.getAttribute(this.TAG)));

@@ -27,7 +27,9 @@ import org.broadinstitute.dropseqrna.barnyard.MarkChimericReads;
 import org.broadinstitute.dropseqrna.barnyard.ChimericUmi.CHIMERIC_STRATEGY;
 import org.broadinstitute.dropseqrna.utils.TestUtils;
 import org.testng.Assert;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
+import htsjdk.samtools.util.IOUtil;
 import picard.nio.PicardHtsPath;
 
 import java.io.File;
@@ -91,6 +93,40 @@ public class MarkChimericReadsTest {
 		TestUtils.assertSamFilesSame(clp.OUTPUT, new File(TEST_DATA_DIR, "MarkChimericReads.umiReuse.sam"), false);
 		Assert.assertTrue(TestUtils.testFilesSame(clp.OUTPUT_REPORT, EXPECTED_CHIMERIC_REPORT));
 		Assert.assertTrue(TestUtils.testFilesSame(clp.METRICS, new File(TEST_DATA_DIR, "umiReuse.chimeric_read_metrics")));
+	}
+
+	private final int originalCompressionLevel = IOUtil.getCompressionLevel();
+
+	@AfterMethod
+	public void restoreCompressionLevel() {
+		IOUtil.setCompressionLevel(originalCompressionLevel);
+	}
+
+	/**
+	 * The output BAM at compression level 2 must have the same records with 1 writer thread (htsjdk writer) as with
+	 * 4 (ParallelBamWriter), and the report and metrics must not depend on the writer either.
+	 */
+	@Test
+	public void testWriterThreadsGiveSameOutputAtCompressionLevel2() {
+		IOUtil.setCompressionLevel(2);
+		for (final int writerThreads : new int[] { 1, 4 }) {
+			final MarkChimericReads clp = new MarkChimericReads();
+			clp.OUTPUT = TestUtils.getTempReportFile("MarkChimericReads.", ".bam");
+			clp.OUTPUT.deleteOnExit();
+			clp.OUTPUT_REPORT = TestUtils.getTempReportFile("chimeric_report.", ".txt");
+			clp.OUTPUT_REPORT.deleteOnExit();
+			clp.METRICS = TestUtils.getTempReportFile("MarkChimericReads.", ".chimeric_read_metrics");
+			clp.METRICS.deleteOnExit();
+			clp.INPUT = Arrays.asList(new PicardHtsPath(new File(TEST_DATA_DIR, "MarkChimericReads.input.sam")));
+			clp.CELL_BC_FILE = CELL_BC_FILE;
+			clp.NUM_THREADS = 4;
+			clp.WRITER_THREADS = writerThreads;
+			clp.CREATE_INDEX = false;
+			Assert.assertEquals(clp.doWork(), 0, "WRITER_THREADS " + writerThreads);
+			TestUtils.assertSamFilesSame(clp.OUTPUT, new File(TEST_DATA_DIR, "MarkChimericReads.umiReuse.sam"), false);
+			Assert.assertTrue(TestUtils.testFilesSame(clp.OUTPUT_REPORT, EXPECTED_CHIMERIC_REPORT));
+			Assert.assertTrue(TestUtils.testFilesSame(clp.METRICS, new File(TEST_DATA_DIR, "umiReuse.chimeric_read_metrics")));
+		}
 	}
 
 	// MarkChimericReads.input2.sam

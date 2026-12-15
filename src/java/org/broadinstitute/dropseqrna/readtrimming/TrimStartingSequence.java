@@ -28,6 +28,8 @@ import htsjdk.samtools.metrics.MetricBase;
 import htsjdk.samtools.metrics.MetricsFile;
 import htsjdk.samtools.util.*;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.cmdline.CustomCommandLineValidationHelper;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
@@ -79,6 +81,10 @@ public class TrimStartingSequence extends AbstractTrimmerClp {
 			optional = true, mutex = {"LEGACY"})
 	public String LENGTH_TAG;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
 	@Override
 	protected int doWork() {
 		if (MISMATCHES == null && MISMATCH_RATE == null) {
@@ -92,15 +98,17 @@ public class TrimStartingSequence extends AbstractTrimmerClp {
 		SamReader bamReader = SamReaderFactory.makeDefault().open(this.INPUT);
 		SAMFileHeader header = bamReader.getFileHeader();
 		SamHeaderUtil.addPgRecord(header, this);
-        SAMFileWriter writer= new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
+        SAMFileWriter writer= WRITER_THREADS > 1
+				? ParallelBamWriter.open(header, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
 
         if (LEGACY) {
 			TrimSequenceTemplate t = new TrimSequenceTemplate(this.SEQUENCE);
 
 			for (SAMRecord r: bamReader) {
 				SAMRecord rr =  shouldTrim(r)? hardClipBarcodeFromRecordLegacy(r, t, this.NUM_BASES, this.MISMATCHES): r;
-				writer.addAlignment(rr);
 				progress.record(r);
+				writer.addAlignment(rr);
 				this.numReadsTotal++;
 			}
 
@@ -114,8 +122,8 @@ public class TrimStartingSequence extends AbstractTrimmerClp {
 
 			for (SAMRecord r : bamReader) {
 				SAMRecord rr = shouldTrim(r)? hardClipBarcodeFromRecord(r, trimmer): r;
-				writer.addAlignment(rr);
 				progress.record(r);
+				writer.addAlignment(rr);
 				this.numReadsTotal++;
 			}
 		}
@@ -134,6 +142,9 @@ public class TrimStartingSequence extends AbstractTrimmerClp {
 		final ArrayList<String> list = new ArrayList<>(1);
 		if (MISMATCH_RATE != null && (MISMATCH_RATE < 0 || MISMATCH_RATE >= 1)) {
 			list.add("MISMATCH_RATE must be >= 0 and < 1");
+		}
+		if (WRITER_THREADS < 1) {
+			list.add("WRITER_THREADS must be at least 1.");
 		}
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}

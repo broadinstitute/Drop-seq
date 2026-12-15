@@ -219,8 +219,43 @@ public class DiscoverMetaGenesTest {
 		Assert.assertEquals(getSortedMetaGeneReads(metaGeneReads.OUTPUT, metaGeneReads.METAGENE_NAME), expectedReads);
 	}
 
+	/**
+	 * The output BAM must have the same records whether it is written by the htsjdk writer or by ParallelBamWriter.
+	 * Covers both iterators (the WRITE_ALL_READS one also feeds the writer through a sink), and an unsorted writer
+	 * (presorted=false), which sorts at close.
+	 */
+	@Test(dataProvider = "writeAllReadsDataProvider")
+	public void testWriterThreadsGiveSameOutput(final boolean writeAllReads) throws IOException {
+		final DiscoverMetaGenes stock = runDiscoverMetaGenes(writeAllReads, 1);
+		final DiscoverMetaGenes parallel = runDiscoverMetaGenes(writeAllReads, 4);
+		Assert.assertTrue(TestUtils.testFilesSame(stock.REPORT, parallel.REPORT));
+		final List<String> expected = getSortedReads(stock.OUTPUT);
+		Assert.assertFalse(expected.isEmpty());
+		Assert.assertEquals(getSortedReads(parallel.OUTPUT), expected);
+	}
+
+	@DataProvider(name = "writeAllReadsDataProvider")
+	Object[][] writeAllReadsDataProvider() {
+		return new Object[][] {{true}, {false}};
+	}
+
+	private List<String> getSortedReads(final File bam) throws IOException {
+		final List<String> result = new ArrayList<>();
+		try (SamReader reader = SamReaderFactory.makeDefault().open(bam)) {
+			for (SAMRecord r : reader)
+				result.add(r.getSAMString());
+		}
+		Collections.sort(result);
+		return result;
+	}
+
 	private DiscoverMetaGenes runDiscoverMetaGenes(final boolean writeAllReads) throws IOException {
+		return runDiscoverMetaGenes(writeAllReads, 1);
+	}
+
+	private DiscoverMetaGenes runDiscoverMetaGenes(final boolean writeAllReads, final int writerThreads) throws IOException {
 		final DiscoverMetaGenes dmg = new DiscoverMetaGenes();
+		dmg.WRITER_THREADS=writerThreads;
 		dmg.WRITE_ALL_READS=writeAllReads;
 		dmg.CELL_BC_FILE=IN_SMN_CELL_BARCODE_FILE_BIG;
 		dmg.INPUT = new PicardHtsPath(IN_SMN_FILE_BIG);

@@ -31,6 +31,8 @@ import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.TranscriptomeException;
 import org.broadinstitute.dropseqrna.barnyard.GeneFunctionCommandLineBase;
@@ -136,6 +138,10 @@ public class DiscoverMetaGenes extends GeneFunctionCommandLineBase {
 	private static final String DELIMITER=":";
 	private static final int progressLogInterval=1000;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
 	@Override
 	protected int doWork() {
 
@@ -220,7 +226,9 @@ public class DiscoverMetaGenes extends GeneFunctionCommandLineBase {
 		SamHeaderUtil.addPgRecord(headerAndIterator.header, this);
 		SAMFileWriter writer=null;
 		if (this.OUTPUT!=null)
-			writer= new SAMFileWriterFactory().makeSAMOrBAMWriter(headerAndIterator.header, false, OUTPUT);	
+			writer= WRITER_THREADS > 1
+				? ParallelBamWriter.open(headerAndIterator.header, false, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(headerAndIterator.header, false, OUTPUT);	
 		 		
 		AbstractUMIMetaGeneCollectionIterator iter;
 		if (!this.WRITE_ALL_READS)
@@ -485,6 +493,9 @@ public class DiscoverMetaGenes extends GeneFunctionCommandLineBase {
 		final ArrayList<String> list = new ArrayList<>();
 		if (this.NUM_THREADS < 1) {
 			list.add("NUM_THREADS must be >= 1");
+		}
+		if (WRITER_THREADS < 1) {
+			list.add("WRITER_THREADS must be at least 1.");
 		}
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}

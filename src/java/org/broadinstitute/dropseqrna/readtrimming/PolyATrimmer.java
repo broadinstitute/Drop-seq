@@ -28,6 +28,8 @@ import htsjdk.samtools.metrics.MetricBase;
 import htsjdk.samtools.metrics.MetricsFile;
 import htsjdk.samtools.util.*;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBamWriter;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
 import org.broadinstitute.dropseqrna.utils.SamHeaderUtil;
@@ -108,6 +110,18 @@ public class PolyATrimmer extends AbstractTrimmerClp {
 	int numOldDidntClip = 0;
 	int numNewDidntClip = 0;
 
+	@Hidden
+	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
+	public int WRITER_THREADS = 1;
+
+	@Override
+	protected String[] customCommandLineValidation() {
+		if (WRITER_THREADS < 1) {
+			return new String[] { "WRITER_THREADS must be at least 1." };
+		}
+		return super.customCommandLineValidation();
+	}
+
 	@Override
 	protected int doWork() {
 
@@ -118,7 +132,9 @@ public class PolyATrimmer extends AbstractTrimmerClp {
 		final SamReader bamReader = SamReaderFactory.makeDefault().open(INPUT);
 		final SAMFileHeader header = bamReader.getFileHeader();
 		SamHeaderUtil.addPgRecord(header, this);
-		final SAMFileWriter writer = new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
+		final SAMFileWriter writer = WRITER_THREADS > 1
+				? ParallelBamWriter.open(header, true, OUTPUT, WRITER_THREADS)
+				: new SAMFileWriterFactory().makeSAMOrBAMWriter(header, true, OUTPUT);
 		PolyAFinder simplePolyAFinder = new SimplePolyAFinder(this.NUM_BASES, this.MISMATCHES);
 		PolyAFinder polyAWithAdapterFinder = new PolyAWithAdapterFinder(ADAPTER, MIN_ADAPTER_MATCH,
 				MAX_ADAPTER_ERROR_RATE, MIN_POLY_A_LENGTH, MIN_POLY_A_LENGTH_NO_ADAPTER_MATCH, MAX_POLY_A_ERROR_RATE,
@@ -155,8 +171,8 @@ public class PolyATrimmer extends AbstractTrimmerClp {
 					r.setAttribute(ADAPTER_TAG, polyARun.adapterLength);
 				}
 			}
-			writer.addAlignment(r);
 			progress.record(r);
+			writer.addAlignment(r);
 			++numReadsTotal;
 		}
 		CloserUtil.close(bamReader);
