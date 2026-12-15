@@ -143,4 +143,28 @@ public class TagReadWithGeneFunctionTest {
 		int result = cbtv.doWork();
 		Assert.assertTrue(result == expectedProgramValue);
 	}
+
+	@Test
+	public void testWriterThreadsGiveSameOutput () throws IOException {
+		File[] bams = new File[2];
+		int[] writerThreads = {1, 4};
+		for (int i=0; i<2; i++) {
+			TagReadWithGeneFunction t = new TagReadWithGeneFunction();
+			bams[i] = File.createTempFile("TagReadWithGeneFunctionTest.writer", ".bam");
+			bams[i].deleteOnExit();
+			t.INPUT=new PicardHtsPath(testBAMFile);
+			t.OUTPUT=bams[i];
+			t.ANNOTATIONS_FILE=annotationsFile;
+			t.WRITER_THREADS=writerThreads[i];
+			Assert.assertEquals(t.doWork(), 0);
+		}
+		org.broadinstitute.dropseqrna.utils.TestUtils.assertSamFilesSame(bams[1], bams[0], false);
+	}
+
+	@Test
+	public void testInvalidWriterThreads () {
+		TagReadWithGeneFunction t = new TagReadWithGeneFunction();
+		t.WRITER_THREADS=0;
+		Assert.assertNotNull(t.customCommandLineValidation());
+	}
 }

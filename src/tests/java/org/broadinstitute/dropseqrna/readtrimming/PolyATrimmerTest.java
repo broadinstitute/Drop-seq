@@ -118,4 +118,30 @@ public class PolyATrimmerTest {
             Assert.fail(String.format("%s has fewer records than %s", expectedResult, clp.OUTPUT));
         }
     }
+
+    @Test
+    public void testWriterThreadsGiveSameOutput() throws IOException {
+        final File[] outputs = new File[2];
+        final int[] writerThreads = {1, 4};
+        for (int i = 0; i < 2; i++) {
+            final PolyATrimmer clp = new PolyATrimmer();
+            clp.INPUT = INPUT;
+            clp.OUTPUT = TestUtils.getTempReportFile("PolyATrimmerTest.", ".bam");
+            clp.OUTPUT_SUMMARY = TestUtils.getTempReportFile("PolyATrimmerTest.", ".summary");
+            clp.MISMATCHES = 0;
+            clp.NUM_BASES = 6;
+            clp.USE_NEW_TRIMMER = true;
+            clp.WRITER_THREADS = writerThreads[i];
+            Assert.assertEquals(clp.doWork(), 0);
+            outputs[i] = clp.OUTPUT;
+        }
+        TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+    }
+
+    @Test
+    public void testInvalidWriterThreads() {
+        final PolyATrimmer clp = new PolyATrimmer();
+        clp.WRITER_THREADS = 0;
+        Assert.assertNotNull(clp.customCommandLineValidation());
+    }
 }

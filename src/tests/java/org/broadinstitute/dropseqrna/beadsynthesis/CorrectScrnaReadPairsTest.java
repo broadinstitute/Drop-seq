@@ -75,4 +75,31 @@ public class CorrectScrnaReadPairsTest {
         Assert.assertNotNull(errors);
         Assert.assertEquals(errors.length, 1);
     }
+
+    /** ParallelBamWriter (WRITER_THREADS > 1) must write the same records as the htsjdk writer. */
+    @Test
+    public void testWriterThreadsGiveSameOutput() {
+        final java.io.File[] outputs = new java.io.File[2];
+        final int[] writerThreads = {1, 4};
+        for (int i = 0; i < 2; i++) {
+            final CorrectScrnaReadPairs clp = new CorrectScrnaReadPairs();
+            clp.INPUT = Collections.singletonList(new PicardHtsPath(CorrectAndSplitScrnaReadPairsTest.INPUT_SAM));
+            clp.ARGUMENT_COLLECTION.ALLOWED_BARCODE_COUNTS = CorrectAndSplitScrnaReadPairsTest.EXPECTED_BARCODES_HIST;
+            clp.ARGUMENT_COLLECTION.BARCODED_READ = 1;
+            clp.ARGUMENT_COLLECTION.BASE_RANGE = CorrectAndSplitScrnaReadPairsTest.BASE_RANGE;
+            clp.ARGUMENT_COLLECTION.METRICS = TestUtils.getTempReportFile("test.", ".corrected_barcode_metrics");
+            clp.OUTPUT = TestUtils.getTempReportFile("CorrectScrnaReadPairsTest.", ".bam");
+            clp.WRITER_THREADS = writerThreads[i];
+            Assert.assertEquals(clp.doWork(), 0);
+            outputs[i] = clp.OUTPUT;
+        }
+        TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+    }
+
+    @Test
+    public void testInvalidWriterThreads() {
+        final CorrectScrnaReadPairs clp = new CorrectScrnaReadPairs();
+        clp.WRITER_THREADS = 0;
+        Assert.assertNotNull(clp.customCommandLineValidation());
+    }
 }

@@ -398,4 +398,36 @@ public class FilterBamByTagTest {
 		Assert.assertTrue(result == expectedProgramValue);
 	}
 
+	@Test(dataProvider = "pairedModeDataProvider")
+	public void testWriterThreadsGiveSameOutput (final boolean pairedMode) throws IOException {
+		File[] outputs = new File[2];
+		int[] writerThreads = {1, 4};
+		for (int i = 0; i < 2; i++) {
+			FilterBamByTag f = new FilterBamByTag();
+			f.INPUT=Collections.singletonList(new PicardHtsPath(pairedMode ? PAIRED_INPUT_FILE : UNPAIRED_INPUT_FILE));
+			f.TAG_VALUES_FILE=PAIRED_INPUT_CELL_BARCODES;
+			f.TAG="XC";
+			f.PAIRED_MODE=pairedMode;
+			f.OUTPUT=File.createTempFile("FilterBamByTagTest.writer", ".bam");
+			f.OUTPUT.deleteOnExit();
+			f.SUMMARY=File.createTempFile("FilterBamByTagTest.writer", ".summary.txt");
+			f.SUMMARY.deleteOnExit();
+			f.WRITER_THREADS=writerThreads[i];
+			Assert.assertEquals(f.doWork(), 0);
+			outputs[i] = f.OUTPUT;
+		}
+		TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+	}
+
+	@DataProvider(name = "pairedModeDataProvider")
+	public Object[][] pairedModeDataProvider() {
+		return new Object[][] {{true}, {false}};
+	}
+
+	@Test
+	public void testInvalidWriterThreads () {
+		FilterBamByTag f = new FilterBamByTag();
+		f.WRITER_THREADS=0;
+		Assert.assertNotNull(f.customCommandLineValidation());
+	}
 }
