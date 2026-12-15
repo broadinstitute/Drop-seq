@@ -26,6 +26,7 @@ package org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.sampleassignm
 import java.io.File;
 import java.io.PrintStream;
 import java.text.DecimalFormat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -35,10 +36,13 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Consumer;
 
 import org.apache.commons.lang3.StringUtils;
 import org.broadinstitute.barclay.argparser.Argument;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.dropseqrna.barnyard.GeneFunctionCommandLineBase;
 import org.broadinstitute.dropseqrna.barnyard.ParseBarcodeFile;
 import org.broadinstitute.dropseqrna.barnyard.digitalallelecounts.SNPUMIBasePileupIterator;
@@ -53,12 +57,14 @@ import org.broadinstitute.dropseqrna.utils.AssertSequenceDictionaryIntersection;
 import org.broadinstitute.dropseqrna.utils.FileListParsingUtils;
 import org.broadinstitute.dropseqrna.utils.FileUtils;
 import org.broadinstitute.dropseqrna.utils.GroupingIterator;
+import org.broadinstitute.dropseqrna.utils.RoundRobinBatchExecutor;
 import org.broadinstitute.dropseqrna.utils.VCFUtils;
 import org.broadinstitute.dropseqrna.utils.io.ErrorCheckingPrintStream;
 import org.broadinstitute.dropseqrna.utils.readiterators.IgnoreGeneAnnotationTagger;
 import org.broadinstitute.dropseqrna.utils.readiterators.PCRDuplicateFilteringIterator;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamFileMergeUtil;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamHeaderAndIterator;
+import org.broadinstitute.dropseqrna.vcftools.ParallelVCFReader;
 import org.broadinstitute.dropseqrna.vcftools.SampleAssignmentVCFUtils;
 
 import htsjdk.samtools.SAMRecord;
@@ -185,6 +191,22 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 	@Argument(doc = "The value to write for the best pair p-value for untested cells.")
 	public Double MISSING_BEST_PAIR_PVALUE = 1.0E-101d;
 
+	@Argument(doc = "Number of threads used to decode the VCF records.  Up to 2 more threads also read and decode the input BAM.  "
+			+ "With 1, everything runs on the main thread as before.")
+	public int NUM_THREADS = 1;
+
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that read and decode the input BAM, at least 1.  By default this is NUM_THREADS, at most "
+			+ DEFAULT_MAX_BAM_DECODE_THREADS + ".  The VCF is read before the BAM records are, so these threads are not taken from NUM_THREADS.", optional = true)
+	public Integer BAM_DECODE_THREADS;
+
+	@Hidden
+	@Argument(doc = "For tuning: the number of threads that test the cells for doublets, at least 1.  By default this is 1 if NUM_THREADS is below 4, "
+			+ "else NUM_THREADS / 2.  With 1, the cells are tested on the main thread.  The results are written in cell order on the main thread.", optional = true)
+	public Integer CELL_THREADS;
+
+	private static final int DEFAULT_MAX_BAM_DECODE_THREADS = 2;
+
 	/*
 	 * @Argument
 	 * (doc="The model tests the best donor against the all the possible second most likely donors to find the pair that best explain the data.  Sort the donors by their single donor likelihood score,"
@@ -285,11 +307,12 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 		// super-set of donors available
 		// so if you call donors A-D, but the single cell assigned E, then E would still be an available donor in the genotype
 		// matrix.
-		PeekableIterator<VariantContext> vcfIterator = SampleAssignmentVCFUtils.getVCFIterator(vcfReader, allDonorsList, false, this.GQ_THRESHOLD,
-				this.FRACTION_SAMPLES_PASSING, IGNORED_CHROMOSOMES, log);
-		
-		GenotypeMatrix genotypeMatrix = new GenotypeMatrix(vcfIterator, this.GQ_THRESHOLD, allDonorsList);
-		vcfIterator.close();
+		final GenotypeMatrix genotypeMatrix;
+		try (final ParallelVCFReader recordReader = new ParallelVCFReader(this.VCF.toPath(), false, this.NUM_THREADS);
+				final PeekableIterator<VariantContext> vcfIterator = SampleAssignmentVCFUtils.getVCFIterator(vcfReader.getFileHeader(),
+						recordReader.iterator(), allDonorsList, false, this.GQ_THRESHOLD, this.FRACTION_SAMPLES_PASSING, IGNORED_CHROMOSOMES, log)) {
+			genotypeMatrix = new GenotypeMatrix(vcfIterator, this.GQ_THRESHOLD, allDonorsList);
+		}
 
 		Map<Interval, Double> genotypeQuality = genotypeMatrix.getAverageGenotypeQuality();
 		
@@ -311,50 +334,20 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 			log.warn("No Cells found for analysis.");
 		} else {
 
+			final CellTester cellTester = new CellTester(genotypeMatrix, contaminationMap, variantMinorAlleleFrequency, donorList, bestDonorForCell,
+					writer, perDonorWriter, perSNPWriter, writtenBarcodes);
 			while (sampleGenotypeIterator.hasNext()) {
 				cellCount++;
 				if (cellCount % reportInterval == 0)
 					log.info("Tested cell #" + cellCount);
 				List<SampleGenotypeProbabilities> probs = sampleGenotypeIterator.next();
 
-				String cell = probs.get(0).getCell();
-				String bestDonor = bestDonorForCell.get(cell);
+				final String bestDonor = bestDonorForCell.get(probs.get(0).getCell());
 				if (bestDonor == null)
-					throw new IllegalStateException("Cell [" + cell + "] has no best donor assignment in file.");
-
-				VariantDataFactory f = null;
-				f = new VariantDataFactory(cell, probs, genotypeMatrix, FIXED_ERROR_RATE, USE_MISSING_DATA, MAX_ERROR_RATE, contaminationMap,
-						variantMinorAlleleFrequency);
-
-				FindOptimalDonorMixture fodm = new FindOptimalDonorMixture(f);
-
-				// AllPairedSampleAssignmentsForCell allAssignments = fodm.findBestDonorPair(bestDonor, donorList, FORCED_RATIO);
-				// List<String> donorsThisCell = getExpectedSecondDonorsRankedByLikelihood(cell, cslc, pairsToTest, donorList, bestDonor);
-				AllPairedSampleAssignmentsForCell allAssignments = fodm.findBestDonorPair(bestDonor, donorList, FORCED_RATIO, SCALE_LIKELIHOODS);
-				SamplePairAssignmentForCell best = allAssignments.getBestAssignment();
-
-				// edge case: assignment is null because there's no data for this cell.  This only happens
-				// when a user has a cell selection error or similar and attempts to call cell barcodes that aren't cells.				
-				if (best==null) { 
-					log.warn("No best pair found for cell ["+cell+"] due to no informative UMIs.  Cell selection or similar problem?");
-					best= SamplePairAssignmentForCell.constructEmptyResult(cell, bestDonorForCell.get(cell));
-				}
-				 
-				double bestPairPvalue = allAssignments.getBestPairPvalue();																	
-				writeAssignment(best, bestPairPvalue, writer, false);
-				if (OUTPUT_ALL_PAIRS != null) {
-					writeAssignment(allAssignments.getBestAssignment(), null, perDonorWriter, true);
-					// apply ordering to other assignments for stability of outputs. Sort by 2nd donor name.
-					Comparator<SamplePairAssignmentForCell> comparator = java.util.Comparator.comparing(SamplePairAssignmentForCell::getSampleTwo,
-							java.util.Comparator.naturalOrder());
-					List<SamplePairAssignmentForCell> allOther = allAssignments.getOtherAssignments();
-					Collections.sort(allOther, comparator);
-					for (SamplePairAssignmentForCell other : allOther)
-						writeAssignment(other, null, perDonorWriter, true);
-				}
-				reportResultsPerSNP(cell, f, bestDonor, donorList, allAssignments, perSNPWriter);
-				writtenBarcodes.add(cell);
+					throw new IllegalStateException("Cell [" + probs.get(0).getCell() + "] has no best donor assignment in file.");
+				cellTester.add(probs, bestDonor);
 			}
+			cellTester.finish();
 		}
 
 		if (WRITE_ALL_DONOR_BARCODES) {
@@ -545,7 +538,7 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 
 		SamReaderFactory factory = SamReaderFactory.makeDefault().enable(SamReaderFactory.Option.EAGERLY_DECODE);
 		SamHeaderAndIterator headerAndIter =
-				SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT_BAM), false, factory);
+				SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT_BAM), false, factory, getBamDecodeThreads());
 
 		// override the normal gene annotations with new ones before any other operations.
 		// filter out PCR duplicates.
@@ -579,6 +572,18 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 
 		PeekableIterator<List<SampleGenotypeProbabilities>> peekableIter = new PeekableIterator<>(groupingIterator);
 		return (peekableIter);
+	}
+
+	int getCellThreads() {
+		if (this.CELL_THREADS != null)
+			return this.CELL_THREADS;
+		return this.NUM_THREADS < 4 ? 1 : this.NUM_THREADS / 2;
+	}
+
+	private int getBamDecodeThreads() {
+		if (this.BAM_DECODE_THREADS != null)
+			return this.BAM_DECODE_THREADS;
+		return Math.min(this.NUM_THREADS, DEFAULT_MAX_BAM_DECODE_THREADS);
 	}
 
 	List<String> getCellBarcodes(File cellBarcodeFile, Map<String, String> bestDonorForCell, boolean testUnexpectedDonors) {
@@ -643,6 +648,13 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 		if (OUTPUT_PER_SNP != null)
 			IOUtil.assertFileIsWritable(this.OUTPUT_PER_SNP);
 
+		if (NUM_THREADS < 1)
+			list.add("NUM_THREADS must be at least 1.");
+		if (BAM_DECODE_THREADS != null && BAM_DECODE_THREADS < 1)
+			list.add("BAM_DECODE_THREADS must be at least 1.");
+		if (CELL_THREADS != null && CELL_THREADS < 1)
+			list.add("CELL_THREADS must be at least 1.");
+
 		if (!VCFUtils.hasIndex(this.VCF.toPath()))
 			list.add("VCF is not indexed!  Please index and retry.");
 
@@ -701,4 +713,149 @@ public class DetectDoublets extends GeneFunctionCommandLineBase {
 	*/
 
 
+
+	/**
+	 * Tests the cells for doublets, on worker threads when there is more than one, and writes the results in cell order on the calling
+	 * thread.  The cells are handed to the workers in batches, round robin.  Everything the workers read (the genotype matrix, the
+	 * contamination and allele frequency maps) is complete before the first cell and is not changed, and each cell has its own objects.
+	 * With one thread each batch is tested as soon as it is added.
+	 */
+	private class CellTester {
+		private static final int CELLS_PER_BATCH = 10;
+
+		private final GenotypeMatrix genotypeMatrix;
+		private final Map<String, Double> contaminationMap;
+		private final Map<Interval, Double> variantMinorAlleleFrequency;
+		private final List<String> donorList;
+		private final Map<String, String> bestDonorForCell;
+		private final PrintStream writer;
+		private final PrintStream perDonorWriter;
+		private final PrintStream perSNPWriter;
+		private final Set<String> writtenBarcodes;
+		private final RoundRobinBatchExecutor<CellBatch> executor;
+		private final ArrayDeque<CellBatch> pending = new ArrayDeque<>();
+		private final int maxPending;
+		private CellBatch current = new CellBatch();
+
+		CellTester(final GenotypeMatrix genotypeMatrix, final Map<String, Double> contaminationMap,
+				final Map<Interval, Double> variantMinorAlleleFrequency, final List<String> donorList, final Map<String, String> bestDonorForCell,
+				final PrintStream writer, final PrintStream perDonorWriter, final PrintStream perSNPWriter, final Set<String> writtenBarcodes) {
+			this.genotypeMatrix = genotypeMatrix;
+			this.contaminationMap = contaminationMap;
+			this.variantMinorAlleleFrequency = variantMinorAlleleFrequency;
+			this.donorList = donorList;
+			this.bestDonorForCell = bestDonorForCell;
+			this.writer = writer;
+			this.perDonorWriter = perDonorWriter;
+			this.perSNPWriter = perSNPWriter;
+			this.writtenBarcodes = writtenBarcodes;
+			final int threads = getCellThreads();
+			log.info("Testing cells on " + threads + " thread(s)");
+			final List<Consumer<CellBatch>> workers = new ArrayList<>();
+			for (int i = 0; i < threads; i++)
+				workers.add(this::testBatch);
+			this.executor = new RoundRobinBatchExecutor<>(workers, "DetectDoublets-cells");
+			this.maxPending = threads * 8;
+		}
+
+		/** Add the next cell.  The cells must be added in the order their results are to be written. */
+		void add(final List<SampleGenotypeProbabilities> probs, final String bestDonor) {
+			this.current.probs.add(probs);
+			this.current.bestDonors.add(bestDonor);
+			if (this.current.probs.size() == CELLS_PER_BATCH)
+				submitCurrent();
+			writeFinished(false);
+		}
+
+		/** Test the cells still waiting, write all the results and stop the workers. */
+		void finish() {
+			if (!this.current.probs.isEmpty())
+				submitCurrent();
+			this.executor.close();
+			writeFinished(true);
+		}
+
+		private void submitCurrent() {
+			final CellBatch batch = this.current;
+			this.current = new CellBatch();
+			this.pending.add(batch);
+			this.executor.submit(batch);
+		}
+
+		/** Write the results of the batches that are done, in order.  Waits for the oldest batch when too many are waiting, or when everything is to be written. */
+		private void writeFinished(final boolean all) {
+			while (!this.pending.isEmpty() && (all || this.pending.peek().done.isDone() || this.pending.size() > this.maxPending))
+				write(this.pending.poll());
+		}
+
+		private void testBatch(final CellBatch batch) {
+			try {
+				for (int i = 0; i < batch.probs.size(); i++)
+					batch.results.add(testCell(batch.probs.get(i), batch.bestDonors.get(i)));
+				batch.done.complete(null);
+			} catch (final Throwable t) {
+				// The calling thread is waiting for this batch, it rethrows from there.
+				batch.done.completeExceptionally(t);
+			}
+		}
+
+		private CellResult testCell(final List<SampleGenotypeProbabilities> probs, final String bestDonor) {
+			final String cell = probs.get(0).getCell();
+			final VariantDataFactory f = new VariantDataFactory(cell, probs, this.genotypeMatrix, FIXED_ERROR_RATE, USE_MISSING_DATA, MAX_ERROR_RATE,
+					this.contaminationMap, this.variantMinorAlleleFrequency);
+			final FindOptimalDonorMixture fodm = new FindOptimalDonorMixture(f);
+			final AllPairedSampleAssignmentsForCell allAssignments = fodm.findBestDonorPair(bestDonor, this.donorList, FORCED_RATIO, SCALE_LIKELIHOODS);
+			return new CellResult(cell, bestDonor, f, allAssignments);
+		}
+
+		private void write(final CellBatch batch) {
+			batch.done.join();
+			for (final CellResult r : batch.results) {
+				SamplePairAssignmentForCell best = r.allAssignments.getBestAssignment();
+
+				// edge case: assignment is null because there's no data for this cell.  This only happens
+				// when a user has a cell selection error or similar and attempts to call cell barcodes that aren't cells.
+				if (best == null) {
+					log.warn("No best pair found for cell [" + r.cell + "] due to no informative UMIs.  Cell selection or similar problem?");
+					best = SamplePairAssignmentForCell.constructEmptyResult(r.cell, this.bestDonorForCell.get(r.cell));
+				}
+
+				writeAssignment(best, r.allAssignments.getBestPairPvalue(), this.writer, false);
+				if (OUTPUT_ALL_PAIRS != null) {
+					writeAssignment(r.allAssignments.getBestAssignment(), null, this.perDonorWriter, true);
+					// apply ordering to other assignments for stability of outputs. Sort by 2nd donor name.
+					final Comparator<SamplePairAssignmentForCell> comparator = Comparator.comparing(SamplePairAssignmentForCell::getSampleTwo,
+							Comparator.naturalOrder());
+					final List<SamplePairAssignmentForCell> allOther = r.allAssignments.getOtherAssignments();
+					Collections.sort(allOther, comparator);
+					for (final SamplePairAssignmentForCell other : allOther)
+						writeAssignment(other, null, this.perDonorWriter, true);
+				}
+				reportResultsPerSNP(r.cell, r.factory, r.bestDonor, this.donorList, r.allAssignments, this.perSNPWriter);
+				this.writtenBarcodes.add(r.cell);
+			}
+		}
+	}
+
+	/** The cells of one batch and, once it is done, their results in the same order. */
+	private static class CellBatch {
+		final List<List<SampleGenotypeProbabilities>> probs = new ArrayList<>();
+		final List<String> bestDonors = new ArrayList<>();
+		final List<CellResult> results = new ArrayList<>();
+		final CompletableFuture<Void> done = new CompletableFuture<>();
+	}
+
+	private static class CellResult {
+		final String cell;
+		final String bestDonor;
+		final VariantDataFactory factory;
+		final AllPairedSampleAssignmentsForCell allAssignments;
+
+		CellResult(final String cell, final String bestDonor, final VariantDataFactory factory, final AllPairedSampleAssignmentsForCell allAssignments) {
+			this.cell = cell;
+			this.bestDonor = bestDonor;
+			this.factory = factory;
+			this.allAssignments = allAssignments;
+		}
+	}
 }
