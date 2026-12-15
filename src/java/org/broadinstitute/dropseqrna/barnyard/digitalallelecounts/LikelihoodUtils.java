@@ -38,7 +38,8 @@ import java.util.List;
 public class LikelihoodUtils {
 
 
-	private static LikelihoodUtils instance = null;
+	// Created when the class is loaded, so getInstance() needs no lock: it is called for every SNP of every likelihood evaluation, from many threads.
+	private static final LikelihoodUtils instance = new LikelihoodUtils();
 	// holds a list of phred to probability scores, ie: 10->0.9, 20->0.99, 30->0.999, etc.
 	private final double [] phredToProbability;
 
@@ -47,10 +48,7 @@ public class LikelihoodUtils {
 		Arrays.fill(phredToProbability, -1d);
 	}
 
-	public static synchronized LikelihoodUtils getInstance() {
-        if (instance == null) 
-			instance = new LikelihoodUtils();
-
+	public static LikelihoodUtils getInstance() {
         return instance;
     }
 
