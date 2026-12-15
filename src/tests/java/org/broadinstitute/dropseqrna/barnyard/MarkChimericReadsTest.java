@@ -188,4 +188,10 @@ public class MarkChimericReadsTest {
 		Assert.assertTrue(TestUtils.testFilesSame(clp.METRICS, new File(TEST_DATA_DIR, "both.chimeric_read_metrics")));
 	}
 
+	@Test
+	public void testInvalidWriterThreads() {
+		final MarkChimericReads clp = new MarkChimericReads();
+		clp.WRITER_THREADS = 0;
+		Assert.assertNotNull(clp.customCommandLineValidation());
+	}
 }

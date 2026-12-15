@@ -339,4 +339,30 @@ public class TagBamWithReadSequenceExtendedTest {
         Assert.assertEquals(clp.doWork(), 0);
         Assert.assertTrue(TestUtils.testFilesSame(EXPECTED_SUMMARY, clp.SUMMARY));
     }
+
+    @Test
+    public void testWriterThreadsGiveSameOutput() {
+        final File[] outputs = new File[2];
+        final int[] writerThreads = {1, 4};
+        for (int i = 0; i < 2; i++) {
+            final TagBamWithReadSequenceExtended clp = new TagBamWithReadSequenceExtended();
+            clp.INPUT = FilterBamByTagTest.PAIRED_INPUT_FILE;
+            clp.OUTPUT = TestUtils.getTempReportFile("tagged.", ".bam");
+            clp.SUMMARY = TestUtils.getTempReportFile("TagBamWithReadSequenceExtended.", ".tag_summary.txt");
+            clp.BASE_RANGE = "1-12";
+            clp.BARCODED_READ=1;
+            clp.TAG_NAME = "XC";
+            clp.WRITER_THREADS = writerThreads[i];
+            Assert.assertEquals(clp.doWork(), 0);
+            outputs[i] = clp.OUTPUT;
+        }
+        TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+    }
+
+    @Test
+    public void testInvalidWriterThreads() {
+        final TagBamWithReadSequenceExtended clp = new TagBamWithReadSequenceExtended();
+        clp.WRITER_THREADS = 0;
+        Assert.assertNotNull(clp.customCommandLineValidation());
+    }
 }

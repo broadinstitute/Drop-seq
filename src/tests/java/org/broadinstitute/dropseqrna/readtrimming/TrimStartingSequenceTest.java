@@ -314,4 +314,30 @@ public class TrimStartingSequenceTest {
                         3, 4, -1}
         };
     }
+
+    @Test
+    public void testWriterThreadsGiveSameOutput() {
+        final File[] outputs = new File[2];
+        final int[] writerThreads = {1, 4};
+        for (int i = 0; i < 2; i++) {
+            final TrimStartingSequence clp = new TrimStartingSequence();
+            clp.INPUT = INPUT;
+            clp.OUTPUT = TestUtils.getTempReportFile("TrimStartingSequenceTest.", ".bam");
+            clp.OUTPUT_SUMMARY = TestUtils.getTempReportFile("TrimStartingSequenceTest.", ".summary");
+            clp.SEQUENCE = "AAGCAGTGGTATCAACGCAGAGTGAATGGG";
+            clp.MISMATCHES=0;
+            clp.NUM_BASES=5;
+            clp.WRITER_THREADS = writerThreads[i];
+            Assert.assertEquals(clp.doWork(), 0);
+            outputs[i] = clp.OUTPUT;
+        }
+        TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+    }
+
+    @Test
+    public void testInvalidWriterThreads() {
+        final TrimStartingSequence clp = new TrimStartingSequence();
+        clp.WRITER_THREADS = 0;
+        Assert.assertNotNull(clp.customCommandLineValidation());
+    }
 }

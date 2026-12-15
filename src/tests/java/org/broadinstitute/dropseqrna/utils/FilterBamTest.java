@@ -448,4 +448,29 @@ public class FilterBamTest {
 			}
 		}
 	}
+
+	@Test
+	public void testWriterThreadsGiveSameOutput () throws IOException {
+		File[] outputs = new File[2];
+		int[] writerThreads = {1, 4};
+		for (int i = 0; i < 2; i++) {
+			FilterBam f = new FilterBam();
+			f.INPUT= Collections.singletonList(ORGANISM_INPUT_FILE);
+			f.OUTPUT=File.createTempFile("FilterBamTest.writer", ".bam");
+			f.OUTPUT.deleteOnExit();
+			f.REF_SOFT_MATCHED_RETAINED=Arrays.asList("HUMAN");
+			f.STRIP_REF_PREFIX=new ArrayList<>();
+			f.WRITER_THREADS=writerThreads[i];
+			Assert.assertEquals(f.doWork(), 0);
+			outputs[i] = f.OUTPUT;
+		}
+		TestUtils.assertSamFilesSame(outputs[1], outputs[0], false);
+	}
+
+	@Test
+	public void testInvalidWriterThreads () {
+		FilterBam f = new FilterBam();
+		f.WRITER_THREADS=0;
+		Assert.assertNotNull(f.customCommandLineValidation());
+	}
 }

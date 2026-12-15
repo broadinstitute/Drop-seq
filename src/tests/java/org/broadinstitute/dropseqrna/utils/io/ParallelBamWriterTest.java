@@ -182,4 +182,40 @@ public class ParallelBamWriterTest {
 
         Assert.assertThrows(IllegalArgumentException.class, () -> ParallelBamWriter.open(header, true, empty, 0, LEVEL, false, false));
     }
+
+    /** A name that does not end in .bam, and a requested index, both fall back to htsjdk's writer, which still writes everything. */
+    @Test
+    public void testFallbackForNameAndIndex() throws IOException {
+        final SAMFileHeader header = readHeader();
+        header.setSortOrder(SAMFileHeader.SortOrder.unsorted);
+        final List<SAMRecord> records = makeRecords();
+
+        final File sam = File.createTempFile("ParallelBamWriterTest.name.", ".sam");
+        sam.deleteOnExit();
+        final SAMFileWriter samWriter = ParallelBamWriter.open(header, true, sam, 4, LEVEL, false, false);
+        Assert.assertFalse(samWriter instanceof ParallelBamWriter);
+        writeAll(samWriter, records);
+        Assert.assertEquals(readBack(sam, header).size(), COPIES * 41);
+
+        final SAMFileHeader coordinateHeader = readHeader();
+        coordinateHeader.setSortOrder(SAMFileHeader.SortOrder.coordinate);
+        final File indexed = tempBam("indexed");
+        final SAMFileWriter indexedWriter = ParallelBamWriter.open(coordinateHeader, false, indexed, 4, LEVEL, true, false);
+        Assert.assertFalse(indexedWriter instanceof ParallelBamWriter);
+        indexedWriter.close();
+        final File index = new File(indexed.getPath().replaceAll("\\.bam$", ".bai"));
+        index.deleteOnExit();
+        Assert.assertTrue(index.exists());
+    }
+
+    /** The four-argument open() takes its settings from the process-wide defaults. */
+    @Test
+    public void testOpenWithDefaults() throws IOException {
+        final SAMFileHeader header = readHeader();
+        header.setSortOrder(SAMFileHeader.SortOrder.unsorted);
+        final File bam = tempBam("defaults");
+        final SAMFileWriter writer = ParallelBamWriter.open(header, true, bam, 3);
+        writeAll(writer, makeRecords());
+        Assert.assertEquals(readBack(bam, header).size(), COPIES * 41);
+    }
 }

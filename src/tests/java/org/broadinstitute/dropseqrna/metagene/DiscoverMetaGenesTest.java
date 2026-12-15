@@ -307,8 +307,11 @@ public class DiscoverMetaGenesTest {
 		
 		
 	}
-	
-	
-	
-	
+
+	@Test
+	public void testInvalidWriterThreads() {
+		final DiscoverMetaGenes dmg = new DiscoverMetaGenes();
+		dmg.WRITER_THREADS = 0;
+		Assert.assertNotNull(dmg.customCommandLineValidation());
+	}
 }
