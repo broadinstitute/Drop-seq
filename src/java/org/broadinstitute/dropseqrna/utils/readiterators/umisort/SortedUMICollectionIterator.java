@@ -98,7 +98,7 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
         Iterator<UMIRead> umiReads = new SAMToUMIReadIterator(reads, multiMappersKept, collectReadIntervals,
                 geneStrandTag, geneFunctionTag);
         if (multiMappersKept)
-            umiReads = resolveMultiMappers(umiReads, geneFunctionProcessor);
+            umiReads = resolveMultiMappers(umiReads, geneFunctionProcessor, backgroundSpill);
 
         final Iterator<UMIKeyCount> keys = new TransformingIterator<UMIRead, UMIKeyCount>(umiReads) {
             @Override
@@ -116,12 +116,13 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
 
     /**
      * Slim version of the low map quality handling of UMIIterator: sort by read name, resolve the reads of each name to
-     * at most one read, and return those for further sorting.
+     * at most one read, and return those for further sorting.  With backgroundSpill the name sort spills on another thread.
      */
-    private static Iterator<UMIRead> resolveMultiMappers(final Iterator<UMIRead> reads, final GeneFunctionProcessor gfp) {
+    private static Iterator<UMIRead> resolveMultiMappers(final Iterator<UMIRead> reads, final GeneFunctionProcessor gfp,
+                                                         final boolean backgroundSpill) {
         final Comparator<UMIRead> byName = Comparator.comparing(r -> r.readName);
         final CloseableIterator<UMIRead> nameSorted = SortingIteratorFactory.create(UMIRead.class, reads, byName,
-                new UMIReadCodec(), SAMFileWriterImpl.getDefaultMaxRecordsInRam(), null);
+                new UMIReadCodec(), SAMFileWriterImpl.getDefaultMaxRecordsInRam(), backgroundSpill, null);
         log.info("Reads sorted by name.  Resolving multi-mapping reads and sorting by cell, gene and UMI.");
         final GroupingIterator<UMIRead> byNameGroups = new GroupingIterator<>(nameSorted, byName);
         return new Iterator<UMIRead>() {
