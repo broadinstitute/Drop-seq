@@ -163,8 +163,8 @@ public class GeneFunctionProcessor {
 
 	/**
 	 * Overload of {@link #processReads(List)} for {@link UMIRead}s, with the same semantics: the reads are one
-	 * "unit" (such as primary/secondary alignments of the same read), and the result is the first read
-	 * re-assigned to the single preferred gene/strand/function, or null if the reads are ambiguous or none pass the filters.
+	 * "unit" (such as primary/secondary alignments of the same read), and the result is the primary read (the first
+	 * read if none is primary, so the result does not depend on the order of the reads) re-assigned to the single preferred gene/strand/function, or null if the reads are ambiguous or none pass the filters.
 	 * <p>
 	 * This takes a Collection rather than a List only because List&lt;SAMRecord&gt; and List&lt;UMIRead&gt; have the same erasure.
 	 */
@@ -174,7 +174,15 @@ public class GeneFunctionProcessor {
 				.collect(Collectors.toList()));
 		if (fd == null) return null;
 		final String function = fd.getLocusFunction() == null ? null : fd.getLocusFunction().name();
-		return recs.iterator().next().withGeneAssignment(fd.getGene(), fd.getGeneStrand(), function);
+		UMIRead representative = null;
+		for (final UMIRead r : recs) {
+			if (r.primary) {
+				representative = r;
+				break;
+			}
+			if (representative == null) representative = r;
+		}
+		return representative.withGeneAssignment(fd.getGene(), fd.getGeneStrand(), function);
 	}
 
 	/**

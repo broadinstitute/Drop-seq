@@ -166,7 +166,9 @@ import java.util.function.Function;
         final CloseableIterator<UMIRead> nameSorted = SortingIteratorFactory.create(UMIRead.class, reads, byName,
                 new UMIReadCodec(), SAMFileWriterImpl.getDefaultMaxRecordsInRam(), backgroundSpill, null);
         log.info("Reads sorted by name.  Resolving multi-mapping reads and sorting by cell, gene and UMI.");
-        final GroupingIterator<UMIRead> byNameGroups = new GroupingIterator<>(nameSorted, byName);
+        // Merging and decoding the sorted chunks runs on the pipeline thread; the resolve below stays on the caller.
+        final Iterator<UMIRead> decoded = backgroundSpill ? readAhead(nameSorted, Function.identity()) : nameSorted;
+        final GroupingIterator<UMIRead> byNameGroups = new GroupingIterator<>(decoded, byName);
         return new Iterator<UMIRead>() {
             private UMIRead next = null;
 
@@ -214,7 +216,8 @@ import java.util.function.Function;
             final ReadIntervalSummary interval = collectReadIntervals ? ReadIntervalSummary.fromRead(r) : null;
             if (keepReadDetail)
                 return new UMIRead(r.getReadName(), r.getReadNegativeStrandFlag(), cell, gene,
-                        r.getStringAttribute(geneStrandTag), r.getStringAttribute(geneFunctionTag), umi, interval);
+                        r.getStringAttribute(geneStrandTag), r.getStringAttribute(geneFunctionTag), umi, interval,
+                        !r.isSecondaryOrSupplementary());
             return new UMIRead(null, r.getReadNegativeStrandFlag(), cell, gene, null, null, umi, interval);
         }
     }
