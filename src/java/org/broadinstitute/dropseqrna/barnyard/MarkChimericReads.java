@@ -285,7 +285,7 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
                 new UMIIterator.UMIIteratorBuilder(SamFileMergeUtil.mergeInputPaths(inputPaths, false, SamReaderFactory.makeDefault(), NUM_THREADS),
                         GENE_NAME_TAG, GENE_STRAND_TAG, GENE_FUNCTION_TAG,
                         this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST, this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG,
-                        this.READ_MQ).setCellBarcodes(cellBarcodes).cellFirstSort(true).build());
+                        this.READ_MQ).setCellBarcodes(cellBarcodes).cellFirstSort(true).backgroundSpill(NUM_THREADS > 1).build());
 
         // Remember {CBC, UMI, Gene} pairs to be marked chimeric
         final Map<String, ChimericUmiCollection> chimerics = new HashMap<>();

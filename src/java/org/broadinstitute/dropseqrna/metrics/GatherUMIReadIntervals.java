@@ -94,7 +94,7 @@ public class GatherUMIReadIntervals extends GeneFunctionCommandLineBase {
 				this.GENE_STRAND_TAG, this.GENE_FUNCTION_TAG, this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST,
 				this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG, this.READ_MQ)
 				.assignReadsToAllGenes(ASSIGN_READS_TO_ALL_GENES).setCellBarcodes(cellBarcodes).setIntervals(intervals)
-				.cellFirstSort(true).collectReadIntervals(true).build();
+				.cellFirstSort(true).collectReadIntervals(true).backgroundSpill(this.NUM_THREADS > 1).build();
 
 		int counter=0;
 		for (final UMICollection c : new IterableAdapter<>(umiIterator)) {

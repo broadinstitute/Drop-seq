@@ -96,6 +96,19 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
                                        final String geneFunctionTag, final String molecularBarcodeTag,
                                        final int readMQ, final boolean cellFirstSort, final boolean collectReadIntervals,
                                        final ProgressLogger progress) {
+        this(reads, geneFunctionProcessor, cellBarcodeTag, geneTag, geneStrandTag, geneFunctionTag, molecularBarcodeTag,
+                readMQ, cellFirstSort, collectReadIntervals, false, progress);
+    }
+
+    /**
+     * @param backgroundSpill if true, the spilled chunks of UMI keys are sorted and written on another thread (see
+     *                        {@link CombiningSortingCollection}).
+     */
+    public SortedUMICollectionIterator(final Iterator<SAMRecord> reads, final GeneFunctionProcessor geneFunctionProcessor,
+                                       final String cellBarcodeTag, final String geneTag, final String geneStrandTag,
+                                       final String geneFunctionTag, final String molecularBarcodeTag,
+                                       final int readMQ, final boolean cellFirstSort, final boolean collectReadIntervals,
+                                       final boolean backgroundSpill, final ProgressLogger progress) {
         this.cellBarcodeTag = cellBarcodeTag;
         this.geneTag = geneTag;
         this.molecularBarcodeTag = molecularBarcodeTag;
@@ -117,7 +130,7 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
         };
         final CloseableIterator<UMIKeyCount> sorted = SortingIteratorFactory.createCombining(keys,
                 UMIKeyCount.sortOrder(cellFirstSort), new UMIKeyCountCodec(collectReadIntervals), UMIKeyCount::combine,
-                UMI_KEY_MAX_RECORDS_IN_RAM, null);
+                UMI_KEY_MAX_RECORDS_IN_RAM, backgroundSpill, null);
         log.info("Sorting finished.");
         this.groups = new GroupingIterator<>(sorted, UMIKeyCount.groupOrder(cellFirstSort));
     }

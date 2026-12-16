@@ -196,7 +196,8 @@ public class DiscoverMetaGenes extends GeneFunctionCommandLineBase {
 		if (!this.WRITE_ALL_READS)
 			iter = new UMIMetaGeneJointIterator(headerAndIterator, this.GENE_NAME_TAG, this.GENE_STRAND_TAG, this.GENE_FUNCTION_TAG,
 					this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST, this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG,
-					this.MIN_READ_MQ, this.MAP_QUALITY_UNIQUE, this.MAXIMUM_READ_EDIT_DISTANCE, cellBarcodes, false, true);
+					this.MIN_READ_MQ, this.MAP_QUALITY_UNIQUE, this.MAXIMUM_READ_EDIT_DISTANCE, cellBarcodes, false, true,
+					this.NUM_THREADS > 1);
 		else
 			iter = new UMIMetaGeneCollectionIterator(headerAndIterator, this.GENE_NAME_TAG, this.GENE_STRAND_TAG, this.GENE_FUNCTION_TAG,
 					this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST, this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG,
@@ -234,7 +235,8 @@ public class DiscoverMetaGenes extends GeneFunctionCommandLineBase {
 		if (!this.WRITE_ALL_READS)
 			iter = new UMIMetaGeneJointIterator(headerAndIterator, this.GENE_NAME_TAG, this.GENE_STRAND_TAG, this.GENE_FUNCTION_TAG,
 					this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST, this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG,
-					this.MIN_READ_MQ, this.MAP_QUALITY_UNIQUE, null, cellBarcodes, false, false);
+					this.MIN_READ_MQ, this.MAP_QUALITY_UNIQUE, null, cellBarcodes, false, false,
+					this.NUM_THREADS > 1);
 		else {
 			// the sink receives the reads that are not metagene reads, when all reads are written.
 			final SamWriterSink sink = (this.OUTPUT!=null && this.WRITE_ALL_READS) ? new SamWriterSink(writer) : null;

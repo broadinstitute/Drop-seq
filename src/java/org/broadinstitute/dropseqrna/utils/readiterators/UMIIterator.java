@@ -68,6 +68,7 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
 	 *                           is not complete until iteration is started.
 	 * @param collectReadIntervals If true, each UMI of the UMICollections carries a {@link ReadIntervalSummary} of
 	 *                             where its reads aligned (see {@link UMICollection#getReadInterval}).
+	 * @param backgroundSpill Sort and write the spilled chunks of the sort on another thread.
 	 */
 	private UMIIterator(final SamHeaderAndIterator headerAndIterator,
 					   final String geneTag,
@@ -84,7 +85,8 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
                        final boolean cellFirstSort,
 					   final boolean recordCellsInInput,
 					   final boolean collectReadIntervals,
-					   final IntervalList intervals) {
+					   final IntervalList intervals,
+					   final boolean backgroundSpill) {
 
         this.source=headerAndIterator.iterator;
         this.cellBarcodeTag=cellBarcodeTag;
@@ -126,7 +128,7 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
 		// Multi-mapping reads (readMQ <= 3) are resolved on the compact reads, not by sorting SAMRecords by name.
 		this.umiKeyIter = new SortedUMICollectionIterator(wrapper, wrapper.getGeneFunctionProcessor(),
 				cellBarcodeTag, geneTag, geneStrandTag, geneFunctionTag, molecularBarcodeTag, readMQ, cellFirstSort,
-				collectReadIntervals, prog);
+				collectReadIntervals, backgroundSpill, prog);
 	}
 
     /**
@@ -199,6 +201,7 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
 		private boolean cellFirstSort=false;
 		private boolean recordCellsInInput=false;
 		private boolean collectReadIntervals=false;
+		private boolean backgroundSpill=false;
 
 		// nullable parameters
 		private Collection<String> cellBarcodes;
@@ -261,6 +264,15 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
 			return this;
 		}
 
+		/**
+		 * @param backgroundSpill If true, the chunks of the sort are sorted and written on another thread, so the calling
+		 *                        thread can go on reading.  Off by default.
+		 */
+		public UMIIteratorBuilder backgroundSpill(boolean backgroundSpill) {
+			this.backgroundSpill = backgroundSpill;
+			return this;
+		}
+
 		public Collection<String> getCellBarcodes() {
 			return cellBarcodes;
 		}
@@ -282,7 +294,7 @@ public class UMIIterator implements CloseableIterator<UMICollection>  {
 		public UMIIterator build() {
 			return new UMIIterator(headerAndIterator, geneTag, geneStrandTag, geneFunctionTag, strandStrategy,
 					acceptedLociFunctions, functionStrategy, cellBarcodeTag, molecularBarcodeTag, readMQ,
-					assignReadsToAllGenes, cellBarcodes, cellFirstSort, recordCellsInInput, collectReadIntervals, intervals);
+					assignReadsToAllGenes, cellBarcodes, cellFirstSort, recordCellsInInput, collectReadIntervals, intervals, backgroundSpill);
 		}
 	}
 }

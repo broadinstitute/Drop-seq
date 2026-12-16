@@ -91,6 +91,28 @@ public class UMIMetaGeneJointIterator extends AbstractUMIMetaGeneCollectionItera
 			final String cellBarcodeTag,
 			final String molecularBarcodeTag, final int minMapQuality, final int mapQualityUnique, final Integer maxEditDistance,
 			final List<String> cellBarcodes, final boolean assignReadsToAllGenes, final boolean emitUniqueOnlyUmis) {
+		this(headerAndIterator, geneTag, geneStrandTag, geneFunctionTag, strandStrategy, acceptedLociFunctions, functionStrategy,
+				cellBarcodeTag, molecularBarcodeTag, minMapQuality, mapQualityUnique, maxEditDistance, cellBarcodes,
+				assignReadsToAllGenes, emitUniqueOnlyUmis, false);
+	}
+
+	/**
+	 * Same as the constructor above, with the option to sort and write the spilled chunks of the unique-read keys on
+	 * another thread while the calling thread goes on reading.
+	 *
+	 * @param backgroundSpill If true, the spilled chunks are sorted and written on another thread.
+	 */
+	public UMIMetaGeneJointIterator(final SamHeaderAndIterator headerAndIterator,
+			final String geneTag,
+			final String geneStrandTag,
+			final String geneFunctionTag,
+			final StrandStrategy strandStrategy,
+			final Collection <LocusFunction> acceptedLociFunctions,
+			final FunctionalDataProcessorStrategy functionStrategy,
+			final String cellBarcodeTag,
+			final String molecularBarcodeTag, final int minMapQuality, final int mapQualityUnique, final Integer maxEditDistance,
+			final List<String> cellBarcodes, final boolean assignReadsToAllGenes, final boolean emitUniqueOnlyUmis,
+			final boolean backgroundSpill) {
 		super(headerAndIterator, geneTag, geneStrandTag, geneFunctionTag, strandStrategy, acceptedLociFunctions, functionStrategy, cellBarcodeTag,
 				molecularBarcodeTag, minMapQuality, mapQualityUnique, maxEditDistance, cellBarcodes, null, assignReadsToAllGenes);
 		this.emitUniqueOnlyUmis = emitUniqueOnlyUmis;
@@ -98,7 +120,7 @@ public class UMIMetaGeneJointIterator extends AbstractUMIMetaGeneCollectionItera
 		final SortingCollection<SAMRecord> multiMappedSort = SortingCollection.newInstance(SAMRecord.class, new BAMRecordCodec(headerAndIterator.header),
 				this.cellAndUmiComparator, SAMFileWriterImpl.getDefaultMaxRecordsInRam());
 		final CombiningSortingCollection<UMIKeyCount> uniqueSort = new CombiningSortingCollection<>(new UMIKeyCountCodec(),
-				UMIKeyCount.cellUmiSortOrder(), UMIKeyCount::combine, UNIQUE_KEY_MAX_RECORDS_IN_RAM);
+				UMIKeyCount.cellUmiSortOrder(), UMIKeyCount::combine, UNIQUE_KEY_MAX_RECORDS_IN_RAM, backgroundSpill);
 		splitReads(multiMappedSort, uniqueSort);
 		this.multiMappedUmis = new PeekableIterator<>(new GroupingIterator<>(multiMappedSort.iterator(), this.cellAndUmiComparator));
 		this.uniqueUmis = new PeekableIterator<>(new GroupingIterator<>(uniqueSort.iterator(), UMIKeyCount.cellUmiGroupOrder()));
