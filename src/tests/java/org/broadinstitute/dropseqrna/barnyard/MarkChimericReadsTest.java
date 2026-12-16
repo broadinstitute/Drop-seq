@@ -95,6 +95,50 @@ public class MarkChimericReadsTest {
 		Assert.assertTrue(TestUtils.testFilesSame(clp.METRICS, new File(TEST_DATA_DIR, "umiReuse.chimeric_read_metrics")));
 	}
 
+	/** A .gz report must decompress to the expected text at any REPORT_WRITER_THREADS. */
+	@Test
+	public void testGzipReportWithReportWriterThreads() throws IOException {
+		for (final int reportThreads : new int[] { 0, 1, 3 }) {
+			final MarkChimericReads clp = new MarkChimericReads();
+			clp.NUM_THREADS = 4;
+			clp.OUTPUT_REPORT = TestUtils.getTempReportFile("chimeric_report.", ".txt.gz");
+			clp.OUTPUT_REPORT.deleteOnExit();
+			clp.INPUT = Arrays.asList(new PicardHtsPath(new File(TEST_DATA_DIR, "MarkChimericReads.input.sam")));
+			clp.CELL_BC_FILE = CELL_BC_FILE;
+			clp.REPORT_WRITER_THREADS = reportThreads;
+			Assert.assertEquals(clp.doWork(), 0, "REPORT_WRITER_THREADS " + reportThreads);
+			final File plain = TestUtils.getTempReportFile("chimeric_report.", ".txt");
+			plain.deleteOnExit();
+			try (java.io.InputStream in = new java.util.zip.GZIPInputStream(java.nio.file.Files.newInputStream(clp.OUTPUT_REPORT.toPath()))) {
+				java.nio.file.Files.copy(in, plain.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+			}
+			Assert.assertTrue(TestUtils.testFilesSame(plain, EXPECTED_CHIMERIC_REPORT), "REPORT_WRITER_THREADS " + reportThreads);
+		}
+	}
+
+	/** Cell threads, with one cell per batch so that the results of many batches must be put back in order. */
+	@Test
+	public void testCellThreadsGiveSameOutput() {
+		for (final int cellThreads : new int[] { 1, 3 }) {
+			final MarkChimericReads clp = new MarkChimericReads();
+			clp.OUTPUT = TestUtils.getTempReportFile("MarkChimericReads.", ".bam");
+			clp.OUTPUT.deleteOnExit();
+			clp.OUTPUT_REPORT = TestUtils.getTempReportFile("chimeric_report.", ".txt");
+			clp.OUTPUT_REPORT.deleteOnExit();
+			clp.METRICS = TestUtils.getTempReportFile("MarkChimericReads.", ".chimeric_read_metrics");
+			clp.METRICS.deleteOnExit();
+			clp.INPUT = Arrays.asList(new PicardHtsPath(new File(TEST_DATA_DIR, "MarkChimericReads.input.sam")));
+			clp.CELL_BC_FILE = CELL_BC_FILE;
+			clp.NUM_THREADS = 2;
+			clp.CELL_THREADS = cellThreads;
+			clp.CELL_BATCH_SIZE = 1;
+			Assert.assertEquals(clp.doWork(), 0, "CELL_THREADS " + cellThreads);
+			TestUtils.assertSamFilesSame(clp.OUTPUT, new File(TEST_DATA_DIR, "MarkChimericReads.umiReuse.sam"), false);
+			Assert.assertTrue(TestUtils.testFilesSame(clp.OUTPUT_REPORT, EXPECTED_CHIMERIC_REPORT));
+			Assert.assertTrue(TestUtils.testFilesSame(clp.METRICS, new File(TEST_DATA_DIR, "umiReuse.chimeric_read_metrics")));
+		}
+	}
+
 	private final int originalCompressionLevel = IOUtil.getCompressionLevel();
 
 	@AfterMethod
