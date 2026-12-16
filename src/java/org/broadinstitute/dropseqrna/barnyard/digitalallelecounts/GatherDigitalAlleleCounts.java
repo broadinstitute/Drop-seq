@@ -312,7 +312,7 @@ public class GatherDigitalAlleleCounts extends GeneFunctionCommandLineBase {
 		//TODO: should this be assignReadsToAllGenes be set to false to mirror DigitalExpression and donor assignment code?
 		SNPUMIBasePileupIterator sbpi = new SNPUMIBasePileupIterator(headerAndIter, snpInfo.getIntervalList(), GENE_NAME_TAG, GENE_STRAND_TAG,
 				GENE_FUNCTION_TAG, LOCUS_FUNCTION_LIST, STRAND_STRATEGY, this.FUNCTIONAL_STRATEGY, this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG, this.SNP_TAG, null, this.READ_MQ,
-				true, cellBarcodes, genotypeQuality, SortOrder.SNP_GENE);
+				true, cellBarcodes, genotypeQuality, SortOrder.SNP_GENE, -1, this.NUM_THREADS > 1);
 
 		MultiCellDigitalAlleleCountsIterator multiIter = getDACIterator(sbpi, MULTI_GENES_PER_READ, snpInfo);
 

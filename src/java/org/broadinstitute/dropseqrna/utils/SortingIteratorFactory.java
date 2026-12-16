@@ -58,7 +58,26 @@ public class SortingIteratorFactory {
                                                   final SortingCollection.Codec<T> codec,
                                                   final int maxRecordsInRam,
                                                   final ProgressCallback progressLogger) {
+        return create(componentType, underlyingIterator, comparator, codec, maxRecordsInRam, false, progressLogger);
+    }
 
+    /**
+     * Like {@link #create(Class, Iterator, Comparator, SortingCollection.Codec, int, ProgressCallback)}.
+     * @param backgroundSpill If true, the records are sorted with a {@link CombiningSortingCollection} without a combiner
+     *                        (all records are kept, equal ones in the order they were added), which sorts and writes
+     *                        the chunks on another thread while the caller goes on adding records.  If false, htsjdk's
+     *                        SortingCollection is used.
+     */
+    public static <T> CloseableIterator<T> create(final Class<T> componentType,
+                                                  final Iterator<T> underlyingIterator,
+                                                  final Comparator<T> comparator,
+                                                  final SortingCollection.Codec<T> codec,
+                                                  final int maxRecordsInRam,
+                                                  final boolean backgroundSpill,
+                                                  final ProgressCallback progressLogger) {
+        if (backgroundSpill) {
+            return createCombining(underlyingIterator, comparator, codec, null, maxRecordsInRam, true, progressLogger);
+        }
         SortingCollection<T> sortingCollection =
                 SortingCollection.newInstance(componentType, codec, comparator, maxRecordsInRam);
 
@@ -75,20 +94,9 @@ public class SortingIteratorFactory {
 
     /**
      * Like {@link #create} but records that compare equal are merged with combiner (see {@link CombiningSortingCollection}),
-     * so the result contains no two equal records.
-     * @param progressLogger Pass null if not interested in logging.
-     */
-    public static <T> CloseableIterator<T> createCombining(final Iterator<T> underlyingIterator,
-                                                           final Comparator<T> comparator,
-                                                           final SortingCollection.Codec<T> codec,
-                                                           final BinaryOperator<T> combiner,
-                                                           final int maxRecordsInRam,
-                                                           final ProgressCallback<T> progressLogger) {
-        return createCombining(underlyingIterator, comparator, codec, combiner, maxRecordsInRam, false, progressLogger);
-    }
-
-    /**
+     * so the result contains no two equal records.  With a null combiner all records are kept.
      * @param backgroundSpill see {@link CombiningSortingCollection}: true sorts and writes the chunks on another thread
+     * @param progressLogger Pass null if not interested in logging.
      */
     public static <T> CloseableIterator<T> createCombining(final Iterator<T> underlyingIterator,
                                                            final Comparator<T> comparator,

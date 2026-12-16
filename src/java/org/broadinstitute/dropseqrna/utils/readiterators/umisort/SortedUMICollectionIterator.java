@@ -77,32 +77,11 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
      * @param geneFunctionProcessor resolves reads that map to more than one place, when readMQ &lt;= 3
      * @param readMQ if &lt;= 3, non primary reads are in the input and are resolved by read name
      * @param cellFirstSort if true, groups are ordered by cell then gene, otherwise by gene then cell
-     * @param progress logs the progress of the reads as they are reduced
-     */
-    public SortedUMICollectionIterator(final Iterator<SAMRecord> reads, final GeneFunctionProcessor geneFunctionProcessor,
-                                       final String cellBarcodeTag, final String geneTag, final String geneStrandTag,
-                                       final String geneFunctionTag, final String molecularBarcodeTag,
-                                       final int readMQ, final boolean cellFirstSort, final ProgressLogger progress) {
-        this(reads, geneFunctionProcessor, cellBarcodeTag, geneTag, geneStrandTag, geneFunctionTag, molecularBarcodeTag,
-                readMQ, cellFirstSort, false, progress);
-    }
-
-    /**
      * @param collectReadIntervals if true, each UMI of the returned UMICollections carries the
      *                             {@link ReadIntervalSummary} of its reads (see {@link UMICollection#getReadInterval}).
-     */
-    public SortedUMICollectionIterator(final Iterator<SAMRecord> reads, final GeneFunctionProcessor geneFunctionProcessor,
-                                       final String cellBarcodeTag, final String geneTag, final String geneStrandTag,
-                                       final String geneFunctionTag, final String molecularBarcodeTag,
-                                       final int readMQ, final boolean cellFirstSort, final boolean collectReadIntervals,
-                                       final ProgressLogger progress) {
-        this(reads, geneFunctionProcessor, cellBarcodeTag, geneTag, geneStrandTag, geneFunctionTag, molecularBarcodeTag,
-                readMQ, cellFirstSort, collectReadIntervals, false, progress);
-    }
-
-    /**
      * @param backgroundSpill if true, the spilled chunks of UMI keys are sorted and written on another thread (see
      *                        {@link CombiningSortingCollection}).
+     * @param progress logs the progress of the reads as they are reduced
      */
     public SortedUMICollectionIterator(final Iterator<SAMRecord> reads, final GeneFunctionProcessor geneFunctionProcessor,
                                        final String cellBarcodeTag, final String geneTag, final String geneStrandTag,

@@ -57,6 +57,10 @@ import java.util.function.BinaryOperator;
  * Records that compare equal must be interchangeable apart from what the combiner merges.
  * The result is in comparator order with no two equal records.
  * <p>
+ * With a null combiner nothing is merged: every record is kept, and records that compare equal come out in the order
+ * they were added.  The class is then a replacement for htsjdk's SortingCollection that can also sort and write
+ * the spilled chunks on a background thread.
+ * <p>
  * Temp files go to the htsjdk default temp dir (set by the TMP_DIR argument of command line programs).
  * They are deleted when the iterator is exhausted or closed, and on JVM exit.
  */
@@ -84,15 +88,12 @@ public class CombiningSortingCollection<T> {
     /**
      * @param codec writes and reads records of spilled chunks
      * @param comparator defines the order, and which records are merged (compare == 0)
-     * @param combiner merges two equal records into one
+     * @param combiner merges two equal records into one.  Pass one when records carry a count and many are duplicates:
+     *                 merging while a chunk is sorted and again while chunks are merged means far less is written to disk,
+     *                 read back and sorted (the UMI tools' (cell, gene, UMI, count) keys halve the spill and cut CPU by a quarter or more).
+     *                 Pass null when equal records are distinct items that must all be kept (for example reads that share a
+     *                 sort key); the collection is then a plain sort that keeps every record, equal ones in the order they were added.
      * @param maxRecordsInRam number of records (before combining) held in memory before a chunk is spilled
-     */
-    public CombiningSortingCollection(final SortingCollection.Codec<T> codec, final Comparator<T> comparator,
-                                      final BinaryOperator<T> combiner, final int maxRecordsInRam) {
-        this(codec, comparator, combiner, maxRecordsInRam, false);
-    }
-
-    /**
      * @param backgroundSpill if true, a full chunk is sorted and written on another thread while the calling thread
      *                        goes on adding records, so up to two chunks are in memory.  The comparator and combiner
      *                        are then called from that thread.  The merged result is the same either way.
@@ -126,9 +127,12 @@ public class CombiningSortingCollection<T> {
         return files.size();
     }
 
-    /** Sorts a chunk in memory and merges equal records in place. */
+    /** Sorts a chunk in memory and merges equal records in place (the sort is stable, and nothing is merged without a combiner). */
     private void sortAndCombine(final ArrayList<T> chunk) {
         chunk.sort(comparator);
+        if (combiner == null) {
+            return;
+        }
         int out = 0;
         T current = null;
         for (final T t : chunk) {
@@ -314,7 +318,7 @@ public class CombiningSortingCollection<T> {
             final Source first = queue.poll();
             T result = first.head;
             advanceAndRequeue(first);
-            while (!queue.isEmpty() && comparator.compare(result, queue.peek().head) == 0) {
+            while (combiner != null && !queue.isEmpty() && comparator.compare(result, queue.peek().head) == 0) {
                 final Source s = queue.poll();
                 result = combiner.apply(result, s.head);
                 advanceAndRequeue(s);

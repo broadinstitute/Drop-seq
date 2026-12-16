@@ -114,6 +114,33 @@ public class CombiningSortingCollectionTest {
         Assert.assertEquals(out.get(0).getCount(), 5000);
     }
 
+    /** Without a combiner every record is kept, and records with equal keys stay in the order they were added. */
+    @Test
+    public void testNullCombinerKeepsAllRecordsInStableOrder() {
+        final Random r = new Random(7);
+        final List<UMIKeyCount> in = new ArrayList<>();
+        for (int i = 0; i < 6000; i++) {
+            final int k = r.nextInt(40);  // few keys, so most records tie; the count is a unique id
+            in.add(new UMIKeyCount("c" + k % 4, "g" + k % 3, "u" + k, i + 1));
+        }
+        final List<UMIKeyCount> expected = new ArrayList<>(in);
+        expected.sort(UMIKeyCount.sortOrder(true));  // List.sort is stable
+        for (final boolean backgroundSpill : new boolean[]{false, true}) {
+            final CombiningSortingCollection<UMIKeyCount> c = new CombiningSortingCollection<>(new UMIKeyCountCodec(),
+                    UMIKeyCount.sortOrder(true), null, 500, backgroundSpill);
+            in.forEach(c::add);
+            Assert.assertTrue(c.getNumSpillFiles() > 5);
+            final List<UMIKeyCount> out = new ArrayList<>();
+            try (CloseableIterator<UMIKeyCount> it = c.iterator()) {
+                it.forEachRemaining(out::add);
+            }
+            Assert.assertEquals(out.size(), expected.size());
+            for (int i = 0; i < out.size(); i++) {
+                Assert.assertEquals(out.get(i).getCount(), expected.get(i).getCount(), "record " + i + ", background=" + backgroundSpill);
+            }
+        }
+    }
+
     @Test
     public void testSpillCreatesMissingTempDir() throws IOException {
         // java.io.tmpdir is global state, so it has to be put back
@@ -179,7 +206,7 @@ public class CombiningSortingCollectionTest {
     @Test(expectedExceptions = IllegalStateException.class)
     public void testAddAfterIteratorFails() {
         final CombiningSortingCollection<UMIKeyCount> c = new CombiningSortingCollection<>(new UMIKeyCountCodec(),
-                UMIKeyCount.sortOrder(true), UMIKeyCount::combine, 10);
+                UMIKeyCount.sortOrder(true), UMIKeyCount::combine, 10, false);
         c.iterator();
         c.add(new UMIKeyCount("c", "g", "u", 1));
     }

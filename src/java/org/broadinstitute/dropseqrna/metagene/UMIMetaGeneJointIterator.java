@@ -80,27 +80,7 @@ public class UMIMetaGeneJointIterator extends AbstractUMIMetaGeneCollectionItera
 	 *
 	 * @param emitUniqueOnlyUmis If true, a UMI with only uniquely mapped reads is returned as a collection without reads
 	 * that carries its uniquely mapped genes (needed to count unique genes).  If false, only UMIs with other reads are returned.
-	 */
-	public UMIMetaGeneJointIterator(final SamHeaderAndIterator headerAndIterator,
-			final String geneTag,
-			final String geneStrandTag,
-			final String geneFunctionTag,
-			final StrandStrategy strandStrategy,
-			final Collection <LocusFunction> acceptedLociFunctions,
-			final FunctionalDataProcessorStrategy functionStrategy,
-			final String cellBarcodeTag,
-			final String molecularBarcodeTag, final int minMapQuality, final int mapQualityUnique, final Integer maxEditDistance,
-			final List<String> cellBarcodes, final boolean assignReadsToAllGenes, final boolean emitUniqueOnlyUmis) {
-		this(headerAndIterator, geneTag, geneStrandTag, geneFunctionTag, strandStrategy, acceptedLociFunctions, functionStrategy,
-				cellBarcodeTag, molecularBarcodeTag, minMapQuality, mapQualityUnique, maxEditDistance, cellBarcodes,
-				assignReadsToAllGenes, emitUniqueOnlyUmis, false);
-	}
-
-	/**
-	 * Same as the constructor above, with the option to sort and write the spilled chunks of the unique-read keys on
-	 * another thread while the calling thread goes on reading.
-	 *
-	 * @param backgroundSpill If true, the spilled chunks are sorted and written on another thread.
+	 * @param backgroundSpill If true, the spilled chunks of the unique-read keys are sorted and written on another thread.
 	 */
 	public UMIMetaGeneJointIterator(final SamHeaderAndIterator headerAndIterator,
 			final String geneTag,

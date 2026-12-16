@@ -72,7 +72,7 @@ public class CompactSnpUmiPileupIteratorTest {
 				new MissingTagFilteringIterator(reader.iterator(), "gn", "XC", "XM"),
 				SNPUMICellReadIteratorWrapper.createOverlapDetector(snpIntervals), snpIntervals.getHeader().getSequenceDictionary(),
 				"XC", "gn", "XM", "XF", ParseBarcodeFile.readCellBarcodeFile(CELLS), tiedGQ, SortOrder.SNP_CELL, -1, null,
-				maxRecordsInRam);
+				maxRecordsInRam, true);
 		while (iter.hasNext()) {
 			final SNPUMIBasePileup p = iter.next();
 			result.add(p.getSNPInterval() + "|" + p.getGene() + "|" + p.getCell() + "|" + p.getMolecularBarcode() + "|"
