@@ -200,7 +200,7 @@ public class DigitalExpression extends DGECommandLineBase {
                         SamReaderFactory.makeDefault(), this.NUM_THREADS),
                 GENE_NAME_TAG, GENE_STRAND_TAG, GENE_FUNCTION_TAG, this.STRAND_STRATEGY, this.LOCUS_FUNCTION_LIST, this.FUNCTIONAL_STRATEGY,
                 this.CELL_BARCODE_TAG, this.MOLECULAR_BARCODE_TAG, this.READ_MQ).setCellBarcodes(cellBarcodes).
-                recordCellsInInput(OMIT_MISSING_CELLS).build();
+                recordCellsInInput(OMIT_MISSING_CELLS).backgroundSpill(this.NUM_THREADS > 1).build();
         CloseableIterator<UMICollection> umiIterator = realUMIIterator;
 
         if (OMIT_MISSING_CELLS) {
