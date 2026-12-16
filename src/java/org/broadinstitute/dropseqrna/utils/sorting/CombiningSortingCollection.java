@@ -26,6 +26,7 @@ package org.broadinstitute.dropseqrna.utils.sorting;
 import htsjdk.samtools.Defaults;
 import htsjdk.samtools.util.CloseableIterator;
 import htsjdk.samtools.util.IOUtil;
+import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.RuntimeIOException;
 import htsjdk.samtools.util.SortingCollection;
 import htsjdk.samtools.util.TempStreamFactory;
@@ -43,6 +44,8 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.PriorityQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.function.BinaryOperator;
 
 /**
@@ -59,14 +62,24 @@ import java.util.function.BinaryOperator;
  */
 public class CombiningSortingCollection<T> {
 
+    private static final Log log = Log.getInstance(CombiningSortingCollection.class);
+
     private final SortingCollection.Codec<T> codec;
     private final Comparator<T> comparator;
     private final BinaryOperator<T> combiner;
     private final int maxRecordsInRam;
     private final TempStreamFactory tempStreamFactory = new TempStreamFactory();
     private final List<File> files = new ArrayList<>();
-    private final ArrayList<T> ram;
+    private ArrayList<T> ram;
     private boolean iterating = false;
+    private final boolean backgroundSpill;
+    /** The spill that is being written in the background, or an already completed one. */
+    private CompletableFuture<Void> pendingSpill = CompletableFuture.completedFuture(null);
+    private boolean loggedBackgroundSpill = false;
+
+    /** Runs each spill on a new daemon thread, so there is no pool to size or shut down. */
+    private static final Executor SPILL_EXECUTOR =
+            task -> Thread.ofPlatform().daemon().name("CombiningSortingCollection-spill").start(task);
 
     /**
      * @param codec writes and reads records of spilled chunks
@@ -76,6 +89,17 @@ public class CombiningSortingCollection<T> {
      */
     public CombiningSortingCollection(final SortingCollection.Codec<T> codec, final Comparator<T> comparator,
                                       final BinaryOperator<T> combiner, final int maxRecordsInRam) {
+        this(codec, comparator, combiner, maxRecordsInRam, false);
+    }
+
+    /**
+     * @param backgroundSpill if true, a full chunk is sorted and written on another thread while the calling thread
+     *                        goes on adding records, so up to two chunks are in memory.  The comparator and combiner
+     *                        are then called from that thread.  The merged result is the same either way.
+     */
+    public CombiningSortingCollection(final SortingCollection.Codec<T> codec, final Comparator<T> comparator,
+                                      final BinaryOperator<T> combiner, final int maxRecordsInRam,
+                                      final boolean backgroundSpill) {
         if (maxRecordsInRam < 1) {
             throw new IllegalArgumentException("maxRecordsInRam must be positive: " + maxRecordsInRam);
         }
@@ -84,6 +108,7 @@ public class CombiningSortingCollection<T> {
         this.combiner = combiner;
         this.maxRecordsInRam = maxRecordsInRam;
         this.ram = new ArrayList<>(Math.min(maxRecordsInRam, 1 << 16));
+        this.backgroundSpill = backgroundSpill;
     }
 
     public void add(final T record) {
@@ -101,29 +126,62 @@ public class CombiningSortingCollection<T> {
         return files.size();
     }
 
-    /** Sorts the chunk in memory and merges equal records in place. */
-    private void sortAndCombineRam() {
-        ram.sort(comparator);
+    /** Sorts a chunk in memory and merges equal records in place. */
+    private void sortAndCombine(final ArrayList<T> chunk) {
+        chunk.sort(comparator);
         int out = 0;
         T current = null;
-        for (final T t : ram) {
+        for (final T t : chunk) {
             if (current != null && comparator.compare(current, t) == 0) {
                 current = combiner.apply(current, t);
             } else {
                 if (current != null) {
-                    ram.set(out++, current);
+                    chunk.set(out++, current);
                 }
                 current = t;
             }
         }
         if (current != null) {
-            ram.set(out++, current);
+            chunk.set(out++, current);
         }
-        ram.subList(out, ram.size()).clear();
+        chunk.subList(out, chunk.size()).clear();
     }
 
     private void spill() {
-        sortAndCombineRam();
+        // The temp file takes its place in the list now, so the merge order does not depend on which write finishes first.
+        final File file = newTempFile();
+        files.add(file);
+        if (!backgroundSpill) {
+            sortAndWrite(ram, file, codec);
+            ram.clear();
+            return;
+        }
+        if (!loggedBackgroundSpill) {
+            log.info("Sorting and writing spilled chunks on a background thread.");
+            loggedBackgroundSpill = true;
+        }
+        final ArrayList<T> chunk = ram;
+        ram = new ArrayList<>(Math.min(maxRecordsInRam, 1 << 16));
+        // Wait for the previous spill, which also rethrows its failure.  This limits the chunks in memory.
+        pendingSpill.join();
+        // The codec keeps its output stream, so the background write has its own.
+        final SortingCollection.Codec<T> chunkCodec = codec.clone();
+        pendingSpill = CompletableFuture.runAsync(() -> sortAndWrite(chunk, file, chunkCodec), SPILL_EXECUTOR);
+    }
+
+    private void sortAndWrite(final ArrayList<T> chunk, final File file, final SortingCollection.Codec<T> chunkCodec) {
+        sortAndCombine(chunk);
+        try (OutputStream os = tempStreamFactory.wrapTempOutputStream(new FileOutputStream(file), Defaults.BUFFER_SIZE)) {
+            chunkCodec.setOutputStream(os);
+            for (final T t : chunk) {
+                chunkCodec.encode(t);
+            }
+        } catch (IOException e) {
+            throw new RuntimeIOException(e);
+        }
+    }
+
+    private static File newTempFile() {
         try {
             // The htsjdk default temp dir is <java.io.tmpdir>/<user.name>.  Nothing guarantees it exists: it can be
             // gone by the time we spill (e.g. after an earlier htsjdk SortingCollection finished), so create it.
@@ -131,17 +189,10 @@ public class CombiningSortingCollection<T> {
             Files.createDirectories(tmpDir.toPath());
             final File file = IOUtil.newTempFile("CombiningSortingCollection.", ".tmp", new File[]{tmpDir});
             file.deleteOnExit();
-            files.add(file);
-            try (OutputStream os = tempStreamFactory.wrapTempOutputStream(new FileOutputStream(file), Defaults.BUFFER_SIZE)) {
-                codec.setOutputStream(os);
-                for (final T t : ram) {
-                    codec.encode(t);
-                }
-            }
+            return file;
         } catch (IOException e) {
             throw new RuntimeIOException(e);
         }
-        ram.clear();
     }
 
     /** One sorted stream (a spilled chunk or the in-memory remainder) taking part in the merge. */
@@ -290,7 +341,8 @@ public class CombiningSortingCollection<T> {
             throw new IllegalStateException("iterator() can only be called once");
         }
         iterating = true;
-        sortAndCombineRam();
+        pendingSpill.join();
+        sortAndCombine(ram);
         if (files.isEmpty()) {
             final Iterator<T> it = ram.iterator();
             return new CloseableIterator<T>() {

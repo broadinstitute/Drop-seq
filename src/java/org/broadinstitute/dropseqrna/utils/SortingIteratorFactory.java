@@ -84,8 +84,21 @@ public class SortingIteratorFactory {
                                                            final BinaryOperator<T> combiner,
                                                            final int maxRecordsInRam,
                                                            final ProgressCallback<T> progressLogger) {
+        return createCombining(underlyingIterator, comparator, codec, combiner, maxRecordsInRam, false, progressLogger);
+    }
+
+    /**
+     * @param backgroundSpill see {@link CombiningSortingCollection}: true sorts and writes the chunks on another thread
+     */
+    public static <T> CloseableIterator<T> createCombining(final Iterator<T> underlyingIterator,
+                                                           final Comparator<T> comparator,
+                                                           final SortingCollection.Codec<T> codec,
+                                                           final BinaryOperator<T> combiner,
+                                                           final int maxRecordsInRam,
+                                                           final boolean backgroundSpill,
+                                                           final ProgressCallback<T> progressLogger) {
         final CombiningSortingCollection<T> collection =
-                new CombiningSortingCollection<>(codec, comparator, combiner, maxRecordsInRam);
+                new CombiningSortingCollection<>(codec, comparator, combiner, maxRecordsInRam, backgroundSpill);
         while (underlyingIterator.hasNext()) {
             final T rec = underlyingIterator.next();
             if (progressLogger != null)

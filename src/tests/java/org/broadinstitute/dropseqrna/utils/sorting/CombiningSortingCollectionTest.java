@@ -40,8 +40,13 @@ import java.util.TreeMap;
 public class CombiningSortingCollectionTest {
 
     private static List<UMIKeyCount> run(final List<UMIKeyCount> input, final int maxInRam, final int expectedSpills) {
+        return run(input, maxInRam, expectedSpills, false);
+    }
+
+    private static List<UMIKeyCount> run(final List<UMIKeyCount> input, final int maxInRam, final int expectedSpills,
+                                         final boolean backgroundSpill) {
         final CombiningSortingCollection<UMIKeyCount> c = new CombiningSortingCollection<>(new UMIKeyCountCodec(),
-                UMIKeyCount.sortOrder(true), UMIKeyCount::combine, maxInRam);
+                UMIKeyCount.sortOrder(true), UMIKeyCount::combine, maxInRam, backgroundSpill);
         input.forEach(c::add);
         Assert.assertEquals(c.getNumSpillFiles(), expectedSpills);
         final List<UMIKeyCount> out = new ArrayList<>();
@@ -121,6 +126,43 @@ public class CombiningSortingCollectionTest {
         } finally {
             System.setProperty("java.io.tmpdir", original);
         }
+    }
+
+    private static String describe(final List<UMIKeyCount> records) {
+        final StringBuilder sb = new StringBuilder();
+        for (final UMIKeyCount k : records) {
+            sb.append(k.cell).append('|').append(k.gene).append('|').append(k.umi).append('|').append(k.getCount())
+                    .append('\n');
+        }
+        return sb.toString();
+    }
+
+    /** Spilling in the background must give exactly the records, counts and order of spilling on the calling thread. */
+    @Test
+    public void testBackgroundSpillGivesSameResult() {
+        final String sync = describe(run(randomInput(20_000, 1500, 7), 500, 40, false));
+        final String async = describe(run(randomInput(20_000, 1500, 7), 500, 40, true));
+        Assert.assertEquals(async, sync);
+    }
+
+    @Test
+    public void testBackgroundSpillWithNoSpillAndEmpty() {
+        Assert.assertEquals(describe(run(randomInput(1000, 200, 1), 100_000, 0, true)),
+                describe(run(randomInput(1000, 200, 1), 100_000, 0, false)));
+        Assert.assertTrue(run(new ArrayList<>(), 10, 0, true).isEmpty());
+    }
+
+    /** A failing background write must be reported to the caller, not lost. */
+    @Test(expectedExceptions = RuntimeException.class)
+    public void testBackgroundSpillFailureIsReported() {
+        final CombiningSortingCollection<UMIKeyCount> c = new CombiningSortingCollection<>(new UMIKeyCountCodec(),
+                UMIKeyCount.sortOrder(true), (a, b) -> {
+                    throw new IllegalStateException("combiner failed");
+                }, 10, true);
+        for (int i = 0; i < 100; i++) {
+            c.add(new UMIKeyCount("c", "g", "u", 1));
+        }
+        c.iterator();
     }
 
     @Test
