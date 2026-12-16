@@ -121,8 +121,9 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 
 	@Hidden
 	@Argument(doc = "Number of threads that encode and compress the output BAM.  1 uses the htsjdk writer (on its own thread if NUM_THREADS > 1).  "
-			+ "More than 1 uses ParallelBamWriter; the output has the same records but different compressed block boundaries.")
-	public int WRITER_THREADS = 1;
+			+ "More than 1 uses ParallelBamWriter; the output has the same records but different compressed block boundaries.  "
+			+ "0 uses half of NUM_THREADS (at least 1).")
+	public int WRITER_THREADS = 0;
 
 	@Hidden
 	@Argument(doc = "Number of threads that compress OUTPUT_REPORT when it ends with .gz.  The report is a BGZF file (also valid gzip).  "
@@ -164,8 +165,8 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 		if (REPORT_WRITER_THREADS < 0) {
 			list.add("REPORT_WRITER_THREADS must be at least 0.");
 		}
-		if (WRITER_THREADS < 1) {
-			list.add("WRITER_THREADS must be at least 1.");
+		if (WRITER_THREADS < 0) {
+			list.add("WRITER_THREADS must be at least 0.");
 		}
 		return CustomCommandLineValidationHelper.makeValue(super.customCommandLineValidation(), list);
 	}
@@ -192,8 +193,10 @@ public class MarkChimericReads extends GeneFunctionCommandLineBase {
 		long numMarked = 0;
 		SamHeaderAndIterator headerAndIter = SamFileMergeUtil.mergeInputPaths(PicardHtsPath.toPaths(this.INPUT), false, SamReaderFactory.makeDefault(), NUM_THREADS);
 		SamHeaderUtil.addPgRecord(headerAndIter.header, this);
-		final SAMFileWriter out = WRITER_THREADS > 1
-				? ParallelBamWriter.open(headerAndIter.header, true, OUTPUT, WRITER_THREADS)
+		final int writerThreads = WRITER_THREADS > 0 ? WRITER_THREADS : Math.max(1, NUM_THREADS / 2);
+		log.info("Encoding and compressing the output BAM with " + writerThreads + " thread(s)");
+		final SAMFileWriter out = writerThreads > 1
+				? ParallelBamWriter.open(headerAndIter.header, true, OUTPUT, writerThreads)
 				: new SAMFileWriterFactory().setUseAsyncIo(NUM_THREADS > 1).makeSAMOrBAMWriter(headerAndIter.header, true, OUTPUT);
 		ProgressLogger progLog = new ProgressLogger(log, 1000000, "marked");
 		log.info("Marking chimeric UMIs in BAM");
