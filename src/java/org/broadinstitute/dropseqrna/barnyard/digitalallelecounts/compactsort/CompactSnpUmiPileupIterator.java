@@ -79,25 +79,28 @@ public final class CompactSnpUmiPileupIterator extends IterableOnceIterator<SNPU
      * @param failFastThreshold quit if this many UMIs are seen without one overlapping a SNP; -1 to never quit
      * @param informativeReadSink gets each read that has a UMI and overlaps a SNP interval; may be null
      * @param maxRecordsInRam how many reads each sort keeps in memory before writing them to disk, normally {@link #MAX_RECORDS_IN_RAM}
+     * @param backgroundSpill if true, both sorts sort and write their spilled chunks on another thread while the calling thread goes on adding reads
+     *                        (see {@link org.broadinstitute.dropseqrna.utils.sorting.CombiningSortingCollection})
      */
     public CompactSnpUmiPileupIterator(final Iterator<SAMRecord> reads, final OverlapDetector<Interval> snpIntervals,
                                        final SAMSequenceDictionary dict, final String cellBarcodeTag, final String geneTag,
                                        final String molecularBarcodeTag, final String functionTag,
                                        final Collection<String> cellBarcodes, final Map<Interval, Double> meanGenotypeQuality,
                                        final SortOrder order, final int failFastThreshold,
-                                       final ObjectSink<SAMRecord> informativeReadSink, final int maxRecordsInRam) {
+                                       final ObjectSink<SAMRecord> informativeReadSink, final int maxRecordsInRam,
+                                       final boolean backgroundSpill) {
         final SnpUmiRead.UmiOrder umiOrder = new SnpUmiRead.UmiOrder();
         final CloseableIterator<SnpUmiRead> sortedByUmi = SortingIteratorFactory.create(SnpUmiRead.class,
                 new ReadConverter(reads, snpIntervals, cellBarcodeTag, geneTag, molecularBarcodeTag, functionTag,
                         informativeReadSink),
-                umiOrder, new SnpUmiRead.Codec(dict), maxRecordsInRam, null);
+                umiOrder, new SnpUmiRead.Codec(dict), maxRecordsInRam, backgroundSpill, null);
 
         final SnpUmiAssigner assigned = new SnpUmiAssigner(new GroupingIterator<>(sortedByUmi, umiOrder), cellBarcodes,
                 meanGenotypeQuality, failFastThreshold);
 
         final SnpUmiRead.SnpOrder snpOrder = new SnpUmiRead.SnpOrder(order, dict);
         this.sortedReads = SortingIteratorFactory.create(SnpUmiRead.class, assigned, snpOrder, new SnpUmiRead.Codec(dict),
-                maxRecordsInRam, null);
+                maxRecordsInRam, backgroundSpill, null);
         this.pileupGroups = new GroupingIterator<>(sortedReads, snpOrder);
     }
 

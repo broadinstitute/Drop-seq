@@ -71,6 +71,17 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 	private SamWriterSink sink;
 	
 	
+	/** Same as the constructor below, without the background spill. */
+	public SNPUMIBasePileupIterator (final SamHeaderAndIterator headerAndIter, final IntervalList snpIntervals, final String geneTag, final String geneStrandTag, final String geneFunctionTag,
+			 final Collection <LocusFunction> acceptedLociFunctions, final StrandStrategy strandStrategy, FunctionalDataProcessorStrategy functionStrategy,
+									 final String cellBarcodeTag, final String molecularBarcodeTag, final String snpTag, final String functionTag, final int readMQ,
+            final boolean assignReadsToAllGenes, final List<String> cellBarcodes, final Map<Interval, Double> meanGenotypeQuality, final SortOrder order,
+            int failFastThreshold) {
+		this(headerAndIter, snpIntervals, geneTag, geneStrandTag, geneFunctionTag, acceptedLociFunctions, strandStrategy, functionStrategy,
+				cellBarcodeTag, molecularBarcodeTag, snpTag, functionTag, readMQ, assignReadsToAllGenes, cellBarcodes, meanGenotypeQuality,
+				order, failFastThreshold, false);
+	}
+
 	/**
 	 * Construct an object that generates SNPUMIBasePileup objects from a BAM file.
 	 * Each of these objects constructs a pileup of the bases and qualities
@@ -86,12 +97,13 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 	 * multiple SNPs, the SNP with the highest average genotype quality will be selected to avoid read "double counting".
 	 * @param order How the reads groups will be ordered by this iterator
 	 * @param failFastThreshold If the iterator sees at least this many UMIs without encountering a transcribed SNP the iterator will fail.  Set to -1 to disable
+	 * @param backgroundSpill If true, the two compact sorts sort and write their spilled chunks on another thread while the calling thread goes on adding reads.
 	 */
 	public SNPUMIBasePileupIterator (final SamHeaderAndIterator headerAndIter, final IntervalList snpIntervals, final String geneTag, final String geneStrandTag, final String geneFunctionTag,
 			 final Collection <LocusFunction> acceptedLociFunctions, final StrandStrategy strandStrategy, FunctionalDataProcessorStrategy functionStrategy,
 									 final String cellBarcodeTag, final String molecularBarcodeTag, final String snpTag, final String functionTag, final int readMQ,
             final boolean assignReadsToAllGenes, final List<String> cellBarcodes, final Map<Interval, Double> meanGenotypeQuality, final SortOrder order,
-            int failFastThreshold) {
+            int failFastThreshold, final boolean backgroundSpill) {
 				
 		this.geneTag=geneTag; 
 		this.cellBarcodeTag=cellBarcodeTag;
@@ -151,7 +163,7 @@ public class SNPUMIBasePileupIterator implements CloseableIterator<SNPUMIBasePil
 		if (useCompactSort) {
 			this.pileupBuilder = () -> new CompactSnpUmiPileupIterator(compactInput, snpOverlapDetector, dictionary, cellBarcodeTag,
 					geneTag, molecularBarcodeTag, functionTag, cellBarcodes, meanGenotypeQuality, order, failFastThreshold, this.sink,
-					CompactSnpUmiPileupIterator.MAX_RECORDS_IN_RAM);
+					CompactSnpUmiPileupIterator.MAX_RECORDS_IN_RAM, backgroundSpill);
 		} else {
 			this.pileupBuilder = () -> buildFromFullReads(headerAndIter, compactInput, snpOverlapDetector, cellBarcodes,
 					meanGenotypeQuality, order, failFastThreshold, readMQ, logger);
