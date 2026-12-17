@@ -35,12 +35,12 @@ import java.util.Set;
 import java.util.zip.GZIPInputStream;
 
 import org.testng.Assert;
-import org.testng.SkipException;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 import htsjdk.samtools.SAMSequenceDictionary;
 import htsjdk.samtools.SAMSequenceRecord;
+import htsjdk.samtools.util.BlockCompressedInputStream;
 import htsjdk.samtools.util.CloseableIterator;
 import htsjdk.tribble.index.IndexFactory;
 import htsjdk.variant.variantcontext.Allele;
@@ -186,20 +186,19 @@ public class ParallelVariantContextWriterTest {
         Assert.assertEquals(decompress(actual), decompress(writeWithHtsjdk(header, new ArrayList<>())));
     }
 
+    // Reads the output the way a downstream tool would, with htsjdk only, so the test does not depend on installed
+    // command line tools: BGZF terminator block, every record, and a region query through the tabix index.
     @Test
-    public void testReadByCommandLineTools() throws IOException, InterruptedException {
+    public void testReadBackWithIndex() throws IOException {
         final File actual = writeWithParallelWriter(makeHeader(), makeRecords(500), 3, 2, 7);
-        if (!commandExists("bcftools") || !commandExists("tabix") || !commandExists("bgzip"))
-            throw new SkipException("bcftools, tabix and bgzip are needed for this test");
-        // bgzip -t checks the BGZF blocks, including the end-of-file block
-        Assert.assertEquals(run("bgzip", "-t", actual.getPath()).exit(), 0);
-        final Result count = run("bcftools", "view", "-H", actual.getPath());
-        Assert.assertEquals(count.exit(), 0);
-        Assert.assertEquals(count.output().lines().count(), 1000L);
-        final Result region = run("tabix", actual.getPath(), "chr2:70-3500");
-        Assert.assertEquals(region.exit(), 0);
-        Assert.assertEquals(region.output().lines().count(), 3500L / 7 - 9);
-        Assert.assertEquals(run("bcftools", "index", "-n", actual.getPath() + ".tbi").exit(), 0);
+        Assert.assertEquals(BlockCompressedInputStream.checkTermination(actual), BlockCompressedInputStream.FileTermination.HAS_TERMINATOR_BLOCK);
+        try (VCFFileReader reader = new VCFFileReader(actual, true)) {
+            int count = 0;
+            for (final VariantContext vc : reader)
+                count++;
+            Assert.assertEquals(count, 1000);
+            Assert.assertEquals(positions(reader.query("chr2", 70, 3500)).size(), 3500 / 7 - 9);
+        }
     }
 
     @Test(expectedExceptions = IllegalStateException.class)
@@ -257,21 +256,5 @@ public class ParallelVariantContextWriterTest {
             Assert.assertEquals(count, records.size());
         }
         Assert.assertNull(ParallelVariantContextWriter.create(null, header.getSequenceDictionary(), numThreads));
-    }
-
-    private record Result(int exit, String output) { }
-
-    private static boolean commandExists(final String command) {
-        try {
-            return new ProcessBuilder("which", command).start().waitFor() == 0;
-        } catch (final IOException | InterruptedException e) {
-            return false;
-        }
-    }
-
-    private static Result run(final String... command) throws IOException, InterruptedException {
-        final Process process = new ProcessBuilder(command).redirectErrorStream(true).start();
-        final String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-        return new Result(process.waitFor(), output);
     }
 }
