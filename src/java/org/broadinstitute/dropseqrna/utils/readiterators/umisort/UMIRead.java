@@ -42,6 +42,8 @@ public final class UMIRead {
     public final String geneFunction;
     public final String umi;
     public final ReadIntervalSummary interval;
+    /** False for secondary and supplementary alignments.  Reads with the same name are represented by their primary alignment. */
+    public final boolean primary;
 
     public UMIRead(final String readName, final boolean negativeStrand, final String cell, final String gene,
                    final String geneStrand, final String geneFunction, final String umi) {
@@ -51,6 +53,12 @@ public final class UMIRead {
     public UMIRead(final String readName, final boolean negativeStrand, final String cell, final String gene,
                    final String geneStrand, final String geneFunction, final String umi,
                    final ReadIntervalSummary interval) {
+        this(readName, negativeStrand, cell, gene, geneStrand, geneFunction, umi, interval, true);
+    }
+
+    public UMIRead(final String readName, final boolean negativeStrand, final String cell, final String gene,
+                   final String geneStrand, final String geneFunction, final String umi,
+                   final ReadIntervalSummary interval, final boolean primary) {
         this.readName = readName;
         this.negativeStrand = negativeStrand;
         this.cell = cell;
@@ -59,12 +67,13 @@ public final class UMIRead {
         this.geneFunction = geneFunction;
         this.umi = umi;
         this.interval = interval;
+        this.primary = primary;
     }
 
     /** @return a copy of this read with the gene, strand and function replaced. A null function keeps the current one. */
     public UMIRead withGeneAssignment(final String gene, final String geneStrand, final String geneFunction) {
         return new UMIRead(readName, negativeStrand, cell, gene, geneStrand,
-                geneFunction == null ? this.geneFunction : geneFunction, umi, interval);
+                geneFunction == null ? this.geneFunction : geneFunction, umi, interval, primary);
     }
 
     @Override

@@ -58,6 +58,7 @@ public class UMISortCodecTest {
                 new UMIRead("read1", true, "ACGT", "GENE1", "+", "CODING", "TTTT"),
                 new UMIRead(null, false, "ACGT", "GENE1", null, null, "TTTT"),
                 new UMIRead("", false, "", "", "", "", ""),
+                new UMIRead("read2", false, "ACGT", "GENE1", "+", "CODING", "TTTT", null, false),
                 new UMIRead("réad-中文", false, "AC", "GéN中", "-", "INTRONIC", "A"),
                 // longer than the 64K limit of DataOutputStream.writeUTF
                 new UMIRead(repeat("n", 70000), true, "C", repeat("G", 70000), null, null, "U"));
@@ -67,6 +68,7 @@ public class UMISortCodecTest {
             Assert.assertEquals(out.get(i).toString(), in.get(i).toString());
             Assert.assertEquals(out.get(i).negativeStrand, in.get(i).negativeStrand);
             Assert.assertEquals(out.get(i).readName, in.get(i).readName);
+            Assert.assertEquals(out.get(i).primary, in.get(i).primary);
             Assert.assertEquals(out.get(i).geneStrand, in.get(i).geneStrand);
             Assert.assertEquals(out.get(i).geneFunction, in.get(i).geneFunction);
         }

@@ -5,6 +5,7 @@ import htsjdk.samtools.SamReader;
 import htsjdk.samtools.SamReaderFactory;
 import org.broadinstitute.dropseqrna.annotation.functionaldata.FunctionalData;
 import org.broadinstitute.dropseqrna.annotation.functionaldata.FunctionalDataProcessorStrategy;
+import org.broadinstitute.dropseqrna.utils.readiterators.umisort.UMIRead;
 import org.testng.Assert;
 import org.testng.annotations.Test;
 import picard.annotation.LocusFunction;
@@ -35,6 +36,21 @@ public class GeneFunctionProcessorTest {
         Assert.assertNotNull(result);
         Assert.assertEquals(result.getReadName(),"LH00118:69:22CNFNLT3:3:2141:14906:8787");
 
+    }
+
+    /** Alignments of one read are represented by the primary one wherever it is in the group. */
+    @Test
+    public void testProcessUMIReadsPicksPrimary() {
+        final GeneFunctionProcessor gfp = new GeneFunctionProcessor("gn", "gs", "gf", false, StrandStrategy.SENSE,
+                List.of(LocusFunction.CODING), FunctionalDataProcessorStrategy.DROPSEQ);
+        final UMIRead first = new UMIRead("r", false, "C", "G", "+", "CODING", "U1", null, false);
+        final UMIRead second = new UMIRead("r", false, "C", "G", "+", "CODING", "U2", null, true);
+        final UMIRead third = new UMIRead("r", false, "C", "G", "+", "CODING", "U3", null, false);
+        Assert.assertEquals(gfp.processReads(List.of(first, second, third)).umi, "U2");
+        Assert.assertEquals(gfp.processReads(List.of(third, second, first)).umi, "U2");
+        Assert.assertTrue(gfp.processReads(List.of(first, second, third)).primary);
+        // no primary in the group: the first read
+        Assert.assertEquals(gfp.processReads(List.of(first, third)).umi, "U1");
     }
 
     /**

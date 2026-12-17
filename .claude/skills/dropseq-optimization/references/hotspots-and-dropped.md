@@ -14,6 +14,7 @@
 - Pileup tools (`SNPUMIBasePileupIterator`, shared by GDAC and `AssignCellsToSamples`): filter reads (cell barcode, SNP overlap) BEFORE the first `SortingCollection`. Reads that cannot contribute otherwise get sorted and spilled to disk (GDAC 25.8 -> 16.6 min, RSS 15 -> 12 GB). Keep one code path for tools sharing an iterator, including a read sink one of them uses; skip the new filter when a mode needs every read (`TRANSCRIBED_SNP_FAIL_FAST_THRESHOLD`) and say in its help that the mode is slower.
 - A `SortingCollection` is sized by what goes in. Before tuning sort chunk size, count what could be dropped upstream.
 - Equal records must not be ordered by `HashMap` iteration: tie-break explicitly (e.g. by barcode, last).
+- A sort on the calling thread blocks the caller while each chunk is sorted and written: `CombiningSortingCollection` (null combiner = keep every record) spills on one background thread, and `SortingIteratorFactory.create(..., backgroundSpill, ...)` does the same for plain sorts (name sort -14%; ACTS/GDAC SNP sorts only -2 to -4%). One spill in flight, temp-file slot reserved at hand-over so merge order is unchanged.
 - Text tools reusing htsjdk `ProgressLogger` print a meaningless `Last read position: :0`: subclass it, override `log(String...)` and strip that suffix (`UMICollectionByCellParser.CellProgressLogger`). Count and label what the tool actually iterates, ideally as a fraction of the cell list.
 - A text-merge tool with output compression off the calling thread is capped by that thread's parse + `MergingIterator` + join; extra compression threads add nothing.
 
@@ -27,8 +28,12 @@
 - Replacing `progress.record(rec)` with position-only; byte-based barcode extraction as a standalone speedup (no effect when I/O-bound).
 - Likelihood math in ACTS is ~0% of time; do not thread it. A cheap position pre-filter in ACTS pass 2 was dropped.
 - SelectCellsByNumTranscripts options D, C, the htsjdk rebuild, N and M were tried or dropped by decision.
+- Hand-rolled cheaper string codec for the read-name sort: the write cost seen on the caller (~5%) is Snappy compressing the temp file (htsjdk's temp codec), the read cost (~7%) is half `String` creation, half stream reads; ceiling 2-3%, not built.
+- Read-ahead of the P1 filter chain, and of decode + resolve together in P2 (see threading G): no gain, more memory. Parallel `UMICollection` build in P3 beyond one thread: the pipeline thread is at 58 of 65 s, nothing left.
 
 ## Still unaddressed (ideas, not built)
+- UMI tools, P1 (read + filter + name-sort add, ~205 s of a 426 s SelectCells run): bound by the single spill thread of the name sort (222 s CPU in 205 s). Two spill threads in `CombiningSortingCollection` (today one spill in flight) could take P1 toward the caller's ~155 s. MarkChimericReads found no gain from 2 or 3 spill threads, but its profile differs.
+- `DiscoverMetaGenes`: latency-bound (see threading G); find where the caller waits before adding threads. Its multi-mapped `SortingCollection<SAMRecord>` (cell, UMI) spills synchronously; a background spill there would change tie order, so decide the within-UMI order explicitly first.
 - Parallel BGZF inflate within one file; user ruled out relying on BGZF internals (public htsjdk APIs only). Parallel BGZF BAM writer: see bam-io.
 - Sorted text-merge tools (`MergeMolecularBarcodeDistributionByGene`): one reader/parser thread per input feeding the same `MergingIterator` in the same input order.
 - Sort-bound tools (`BamTagOfTagCounts`, `CompareDropSeqAlignments`, `SpermSeqMarkDuplicates`): sorting stays serial. Sorting writers (`presorted=false`) keep a `SortingCollection` in front of any parallel writer.

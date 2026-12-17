@@ -25,9 +25,14 @@ Results: `dropseq/build/test-results/test/TEST-*.xml` (`tests= skipped= failures
 - Launch each benchmark as its own background task: run the script itself with `run_in_background` (not `nohup &` in a shell), put outputs in the user's monitoring directory (`/downloads/SELECT_CELLS_BY_NUM_TRANSCRIPTS/...`) when asked, and check the output files when reporting status. Don't poll.
 - Record wall, user CPU, wall x N, peak RSS (`/usr/bin/time -l`). Production reads the central `workflow.log` (per-step logs can be truncated); `/tmp` is noexec on UGER.
 
+- Name the baseline of every claimed gain. Take per-phase times from the INFO log of both runs and subtract against the run that differs by exactly that one change: a phase that already dropped in the baseline (an earlier change) is not the new change's gain. If one side ran with JFR and the other did not, the measured gain is a floor.
+- Keep one copy of the install dir per variant (`cp -R dropseq/build/install/dropseq <bench>/jars/<variant>`, master from a `git worktree`) and run benchmarks from those copies, so editing and rebuilding never disturbs a running benchmark and each run says which code it was. Confirm the jars differ (`unzip -p lib/dropseq.jar <class> | md5`).
+
 ## Output identity
 - Compare decompressed data without `#` lines; the header records the output path, so md5 of the whole decompressed file differs between runs. At full size run the `gzip -dc | grep -v '^#' | md5` for each output in parallel in one background script.
 - A mutation that survives may be an equivalent mutant (e.g. removing the core itself from the set in an ED 1 collapse): argue why and say so, do not add a contrived test.
+- A difference between two builds on the full data may need the whole file's sort-chunk layout, so a BAM sliced by cell barcode (a few cells) may not reproduce it. Bisect by region instead: `samtools index`, then `samtools view -b shard.bam chr2 chr4` (17 s), and run both builds on it (minutes). Then look at the actual group with a TEMPORARY debug log (log the records of one read name in `resolveMultiMappers`; build it into a throw-away jar, restore the source) and compare it between `NUM_THREADS 1` and `> 1`, which differ only by the sort implementation.
+- Tie-order unit tests must interleave the ties inside a chunk (`key = i % 1000` with 500k per chunk); adjacent ties or ties one per chunk look stable for every implementation.
 - Slice a cell-sorted text report at a cell boundary (head N lines, drop the trailing partial cell), not by raw line count.
 - Paths in a pasted command may no longer exist (data dirs get renamed): check inputs first and report substitutions.
 - After a squash merge, local master may hold your earlier commit that is now inside the squash: check the file content matches `origin/master`, then reset local master to it before branching; delete the squashed branch with `-D`.

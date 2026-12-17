@@ -36,6 +36,7 @@ import org.broadinstitute.dropseqrna.utils.SortingIteratorFactory;
 import org.broadinstitute.dropseqrna.utils.StringInterner;
 import org.broadinstitute.dropseqrna.utils.TransformingIterator;
 import org.broadinstitute.dropseqrna.utils.readiterators.GeneFunctionProcessor;
+import org.broadinstitute.dropseqrna.utils.io.BatchedReadAheadIterator;
 import org.broadinstitute.dropseqrna.utils.readiterators.UMIIterator;
 import org.broadinstitute.dropseqrna.utils.sorting.CombiningSortingCollection;
 
@@ -43,6 +44,11 @@ import java.util.Comparator;
 import java.util.Iterator;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.concurrent.Executor;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 /**
  * How {@link UMIIterator} sorts and groups reads into {@link UMICollection}s.
@@ -53,7 +59,7 @@ import java.util.NoSuchElementException;
  * quality reads are kept (readMQ &lt;= 3), reads are first sorted by name so that reads that map to more than one
  * place can be resolved to at most one gene.
  */
-public class SortedUMICollectionIterator implements CloseableIterator<UMICollection> {
+    public class SortedUMICollectionIterator implements CloseableIterator<UMICollection> {
 
     private static final Log log = Log.getInstance(SortedUMICollectionIterator.class);
 
@@ -63,7 +69,22 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
     /** How often the consumption of the sorted groups is logged. */
     private static final long GROUPS_PER_LOG_LINE = 5_000_000;
 
-    private final GroupingIterator<UMIKeyCount> groups;
+    /** Items per task, and tasks in flight, of the pipeline thread when backgroundSpill is on (building UMICollections). */
+    private static final int READ_AHEAD_BATCH = 4096;
+    private static final int READ_AHEAD_BATCHES = 4;
+    /** One daemon thread, shared by the phases (which run one after another); it exits when idle. */
+    private static final Executor PIPELINE_EXECUTOR = newPipelineExecutor();
+
+    private static Executor newPipelineExecutor() {
+        final ThreadPoolExecutor executor = new ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                task -> Thread.ofPlatform().daemon().name("SortedUMICollectionIterator-pipeline").unstarted(task));
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
+    private final Iterator<UMICollection> groups;
+    private final Object toClose;
     private long groupsReturned = 0;
     private final StringInterner geneCache = new StringInterner();
     private final StringInterner umiCache = new StringInterner();
@@ -97,8 +118,18 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
         final boolean multiMappersKept = readMQ <= 3;
         Iterator<UMIRead> umiReads = new SAMToUMIReadIterator(reads, multiMappersKept, collectReadIntervals,
                 geneStrandTag, geneFunctionTag);
-        if (multiMappersKept)
-            umiReads = resolveMultiMappers(umiReads, geneFunctionProcessor);
+        // Read-ahead on a pipeline thread (see readAhead) was measured for the filters and the reduction of reads here,
+        // and for the resolution of multi-mappers below, on 191M reads (SelectCellsByNumTranscripts, NUM_THREADS 4).
+        // It does not improve performance: phase 1 was unchanged (the spill thread of the name sort is the limit) and
+        // phase 2 was ~8 s slower, with +0.5 GB RSS.  Only the building of the UMICollections (phase 3) gains, so only
+        // that stays on the pipeline thread.
+        // if (backgroundSpill)
+        //     umiReads = readAhead(umiReads, Function.identity());
+        if (multiMappersKept) {
+            umiReads = resolveMultiMappers(umiReads, geneFunctionProcessor, backgroundSpill);
+            // if (backgroundSpill)
+            //     umiReads = readAhead(umiReads, Function.identity());
+        }
 
         final Iterator<UMIKeyCount> keys = new TransformingIterator<UMIRead, UMIKeyCount>(umiReads) {
             @Override
@@ -111,19 +142,33 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
                 UMIKeyCount.sortOrder(cellFirstSort), new UMIKeyCountCodec(collectReadIntervals), UMIKeyCount::combine,
                 UMI_KEY_MAX_RECORDS_IN_RAM, backgroundSpill, null);
         log.info("Sorting finished.");
-        this.groups = new GroupingIterator<>(sorted, UMIKeyCount.groupOrder(cellFirstSort));
+        final GroupingIterator<UMIKeyCount> keyGroups = new GroupingIterator<>(sorted, UMIKeyCount.groupOrder(cellFirstSort));
+        this.toClose = keyGroups;
+        this.groups = backgroundSpill ? readAhead(keyGroups, this::toUMICollection) : new TransformingIterator<List<UMIKeyCount>, UMICollection>(keyGroups) {
+            @Override
+            public UMICollection next() {
+                return toUMICollection(this.underlyingIterator.next());
+            }
+        };
+    }
+
+    private static <S, T> Iterator<T> readAhead(final Iterator<S> source, final Function<S, T> mapper) {
+        return new BatchedReadAheadIterator<>(source, mapper, PIPELINE_EXECUTOR, READ_AHEAD_BATCH, READ_AHEAD_BATCHES);
     }
 
     /**
      * Slim version of the low map quality handling of UMIIterator: sort by read name, resolve the reads of each name to
-     * at most one read, and return those for further sorting.
+     * at most one read, and return those for further sorting.  With backgroundSpill the name sort spills on another thread.
      */
-    private static Iterator<UMIRead> resolveMultiMappers(final Iterator<UMIRead> reads, final GeneFunctionProcessor gfp) {
+    private static Iterator<UMIRead> resolveMultiMappers(final Iterator<UMIRead> reads, final GeneFunctionProcessor gfp,
+                                                         final boolean backgroundSpill) {
         final Comparator<UMIRead> byName = Comparator.comparing(r -> r.readName);
         final CloseableIterator<UMIRead> nameSorted = SortingIteratorFactory.create(UMIRead.class, reads, byName,
-                new UMIReadCodec(), SAMFileWriterImpl.getDefaultMaxRecordsInRam(), null);
+                new UMIReadCodec(), SAMFileWriterImpl.getDefaultMaxRecordsInRam(), backgroundSpill, null);
         log.info("Reads sorted by name.  Resolving multi-mapping reads and sorting by cell, gene and UMI.");
-        final GroupingIterator<UMIRead> byNameGroups = new GroupingIterator<>(nameSorted, byName);
+        // Merging and decoding the sorted chunks runs on the pipeline thread; the resolve below stays on the caller.
+        final Iterator<UMIRead> decoded = backgroundSpill ? readAhead(nameSorted, Function.identity()) : nameSorted;
+        final GroupingIterator<UMIRead> byNameGroups = new GroupingIterator<>(decoded, byName);
         return new Iterator<UMIRead>() {
             private UMIRead next = null;
 
@@ -171,7 +216,8 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
             final ReadIntervalSummary interval = collectReadIntervals ? ReadIntervalSummary.fromRead(r) : null;
             if (keepReadDetail)
                 return new UMIRead(r.getReadName(), r.getReadNegativeStrandFlag(), cell, gene,
-                        r.getStringAttribute(geneStrandTag), r.getStringAttribute(geneFunctionTag), umi, interval);
+                        r.getStringAttribute(geneStrandTag), r.getStringAttribute(geneFunctionTag), umi, interval,
+                        !r.isSecondaryOrSupplementary());
             return new UMIRead(null, r.getReadNegativeStrandFlag(), cell, gene, null, null, umi, interval);
         }
     }
@@ -184,9 +230,13 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
     /** @return all the UMIs of the next (cell, gene), or (gene, cell) when not cell first. */
     @Override
     public UMICollection next() {
-        final List<UMIKeyCount> keys = groups.next();
+        final UMICollection umi = groups.next();
         if (++groupsReturned % GROUPS_PER_LOG_LINE == 0)
             log.info("Returned " + String.format("%,d", groupsReturned) + " UMI groups");
+        return umi;
+    }
+
+    private UMICollection toUMICollection(final List<UMIKeyCount> keys) {
         final UMIKeyCount first = keys.getFirst();
         final UMICollection umi = new UMICollection(first.cell, first.gene);
         for (final UMIKeyCount k : keys) {
@@ -200,6 +250,6 @@ public class SortedUMICollectionIterator implements CloseableIterator<UMICollect
 
     @Override
     public void close() {
-        CloserUtil.close(groups);
+        CloserUtil.close(toClose);
     }
 }
