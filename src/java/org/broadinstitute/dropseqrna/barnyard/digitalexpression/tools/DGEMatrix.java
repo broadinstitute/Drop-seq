@@ -411,15 +411,18 @@ public class DGEMatrix {
 			}
 			smallerColumnMap.put(column, newColumn);
 		}
-		CRSMatrix m = new CRSMatrix(allGenes.size(), allCellBarcodes.size());
+		// Rows are added to the matrix in order, as sparse arrays.  CRSMatrix.setRow shifts and regrows its arrays for every row.
+		final CrsBuilder crs = new CrsBuilder();
 		final Set<String> biggerGenesSet = new HashSet<>(bigger.getGenes());
 		for (int i = 0; i < allGenes.size(); ++i) {
 			final String gene = allGenes.get(i);
-			org.la4j.Vector outVec;
 			if (biggerGenesSet.contains(gene)) {
-				outVec = bigger.expressionMatrix.getRow(bigger.geneMap.get(gene));
-				// append zeroes as appropriate
-				outVec = outVec.copyOfLength(allCellBarcodes.size());
+				// The cells of the bigger DGE come first and in order, so its non-zero values keep their columns.
+				final VectorIterator it = bigger.expressionMatrix.getRow(bigger.geneMap.get(gene)).toSparseVector().nonZeroIterator();
+				while (it.hasNext()) {
+					final double val = it.next();
+					crs.add(it.index(), val);
+				}
 			} else {
 				final double[] primVec = new double[allCellBarcodes.size()];
 				final VectorIterator it = smaller.expressionMatrix.getRow(smaller.geneMap.get(gene)).toSparseVector().nonZeroIterator();
@@ -428,12 +431,14 @@ public class DGEMatrix {
 					final int newIndex = smallerColumnMap.get(it.index());
 					primVec[newIndex] = val;
 				}
-				outVec = SparseVector.fromArray(primVec);
+				for (int column = 0; column < primVec.length; ++column)
+					if (primVec[column] != 0)
+						crs.add(column, primVec[column]);
 			}
-			m.setRow(i, outVec);
+			crs.endRow();
 			progressLogger.record(gene, i);
 		}
-		return (new DGEMatrix(allCellBarcodes, allGenes, m));
+		return (new DGEMatrix(allCellBarcodes, allGenes, crs.build(allGenes.size(), allCellBarcodes.size())));
 	}
 
 	/**
