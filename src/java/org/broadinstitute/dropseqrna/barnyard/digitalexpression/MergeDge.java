@@ -26,6 +26,7 @@ package org.broadinstitute.dropseqrna.barnyard.digitalexpression;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.barnyard.digitalexpression.tools.DGEMatrix;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
@@ -76,9 +77,27 @@ public class MergeDge
 	@Argument(doc="How strict to be when merging DGE headers")
 	public DgeHeaderMerger.Stringency HEADER_STRINGENCY = DgeHeaderMerger.Stringency.STRICT;
 
+	@Argument(doc="Number of threads.  With more than 1, a .gz output is compressed as BGZF (valid gzip) on that many " +
+			"threads.  The default of 1 keeps the stock gzip writer, unless USE_JDK_DEFLATER is true: then it writes BGZF " +
+			"on the calling thread, with the faster libdeflate deflater.", optional = true)
+	public int NUM_THREADS = 1;
+
+	@Hidden
+	@Argument(doc="Number of threads that compress a .gz output as BGZF.  1 compresses on the calling thread.  " +
+			"If given, NUM_THREADS is ignored.", optional = true)
+	public Integer WRITER_THREADS;
+
 	@Override
 	protected String[] customCommandLineValidation() {
 		final String[] superErrors = super.customCommandLineValidation();
+		if (NUM_THREADS < 1 || (WRITER_THREADS != null && WRITER_THREADS < 1)) {
+			final ArrayList<String> list = new ArrayList<>(2);
+			if (superErrors != null) {
+				Collections.addAll(list, superErrors);
+			}
+			list.add("NUM_THREADS and WRITER_THREADS must be >= 1");
+			return list.toArray(new String[0]);
+		}
 		if (OUTPUT_FORMAT == DGEMatrix.FileFormat.DENSE || !OUTPUT_HEADER) {
 			return superErrors;
 		} else {
@@ -129,7 +148,18 @@ public class MergeDge
             mergedHeader = null;
         }
 		log.info("Writing output");
-		dge.writeFile(this.OUTPUT, INTEGER_FORMAT, OUTPUT_FORMAT, mergedHeader);
+		// 0 is the stock gzip writer, which is what a single thread has always used.  With --USE_JDK_DEFLATER true even
+		// one thread writes BGZF (on the calling thread), because that is how the faster libdeflate deflater is reached.
+		final int compressionThreads;
+		if (WRITER_THREADS != null) {
+			compressionThreads = WRITER_THREADS;
+		} else if (NUM_THREADS > 1) {
+			compressionThreads = NUM_THREADS;
+		} else {
+			compressionThreads = Boolean.TRUE.equals(USE_JDK_DEFLATER) ? 1 : 0;
+		}
+		log.info("Compressing output with ", compressionThreads == 0 ? "stock gzip writer" : compressionThreads + " BGZF thread(s)");
+		dge.writeFile(this.OUTPUT, INTEGER_FORMAT, OUTPUT_FORMAT, mergedHeader, compressionThreads);
 
 		maybeWriteNamesFiles(dge);
 	}

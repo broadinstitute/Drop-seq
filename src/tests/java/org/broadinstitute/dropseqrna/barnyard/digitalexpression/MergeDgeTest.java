@@ -157,4 +157,86 @@ public class MergeDgeTest {
                 DGEMatrix.parseFile(dgeMatrixMerger.OUTPUT, dgeMatrixMerger.OUTPUT_FEATURES, dgeMatrixMerger.OUTPUT_CELLS, "")));
 
     }
+
+    /**
+     * A threaded (BGZF) .gz Matrix Market output has the same text as the stock gzip output, and is read back by the
+     * ordinary gzip reader.  Covers NUM_THREADS > 1 and the hidden WRITER_THREADS 1 (BGZF on the calling thread).
+     */
+    @Test
+    public void testMMSparse10XBgzfOutputMatchesStockOutput() throws java.io.IOException {
+        final File stock = runSparse10X(1, null);
+        final List<String> stockText = readGzipLines(stock);
+        for (final File threaded : List.of(runSparse10X(2, null), runSparse10X(1, 1), runSparse10X(1, null, true))) {
+            Assert.assertEquals(readGzipLines(threaded), stockText);
+        }
+
+        final MergeDge invalid = new MergeDge();
+        invalid.NUM_THREADS = 0;
+        Assert.assertNotNull(invalid.customCommandLineValidation());
+    }
+
+    private File runSparse10X(final int numThreads, final Integer writerThreads) {
+        return runSparse10X(numThreads, writerThreads, false);
+    }
+
+    private File runSparse10X(final int numThreads, final Integer writerThreads, final boolean useJdkDeflater) {
+        final MergeDge merger = new MergeDge();
+        merger.USE_JDK_DEFLATER = useJdkDeflater;
+        merger.INPUT = List.of(TEST_DGE);
+        merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".bgzf.matrix.mtx.gz");
+        merger.OUTPUT_FEATURES = TestUtils.getTempReportFile("MergeDge", ".features.tsv.gz");
+        merger.OUTPUT_CELLS = TestUtils.getTempReportFile("MergeDge", ".barcodes.tsv.gz");
+        merger.OUTPUT_HEADER = false;
+        merger.OUTPUT_FORMAT = DGEMatrix.FileFormat.MM_SPARSE_10X;
+        merger.NUM_THREADS = numThreads;
+        merger.WRITER_THREADS = writerThreads;
+        Assert.assertEquals(merger.doWork(), 0);
+        return merger.OUTPUT;
+    }
+
+    private static List<String> readGzipLines(final File file) throws java.io.IOException {
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.util.zip.GZIPInputStream(new java.io.FileInputStream(file))))) {
+            return reader.lines().toList();
+        }
+    }
+
+    /**
+     * A dense output has the same text with BGZF compression on several threads as with the stock gzip writer, for
+     * integer and for real formatting, and reads back as the input.
+     */
+    @Test
+    public void testDenseBgzfOutputMatchesStockOutput() throws java.io.IOException {
+        for (final boolean integerFormat : new boolean[]{true, false}) {
+            final File stock = runDense(1, null, integerFormat);
+            final List<String> stockText = readGzipLines(stock);
+            // zeros are written as 0 or 0.0, depending on the format
+            Assert.assertTrue(stockText.stream().skip(1).anyMatch(line -> line.contains(integerFormat ? "\t0\t" : "\t0.0\t")));
+            for (final File threaded : List.of(runDense(2, null, integerFormat), runDense(4, null, integerFormat),
+                    runDense(1, 1, integerFormat), runDense(1, null, integerFormat, true))) {
+                Assert.assertEquals(readGzipLines(threaded), stockText);
+            }
+            if (integerFormat) {
+                Assert.assertTrue(TestUtils.dgeMatricesAreEqual(TEST_DGE, stock));
+            }
+        }
+    }
+
+    private File runDense(final int numThreads, final Integer writerThreads, final boolean integerFormat) {
+        return runDense(numThreads, writerThreads, integerFormat, false);
+    }
+
+    private File runDense(final int numThreads, final Integer writerThreads, final boolean integerFormat, final boolean useJdkDeflater) {
+        final MergeDge merger = new MergeDge();
+        merger.USE_JDK_DEFLATER = useJdkDeflater;
+        merger.INPUT = List.of(TEST_DGE);
+        merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".dense.txt.gz");
+        merger.OUTPUT_HEADER = false;
+        merger.INTEGER_FORMAT = integerFormat;
+        merger.OUTPUT_FORMAT = DGEMatrix.FileFormat.DENSE;
+        merger.NUM_THREADS = numThreads;
+        merger.WRITER_THREADS = writerThreads;
+        Assert.assertEquals(merger.doWork(), 0);
+        return merger.OUTPUT;
+    }
 }
