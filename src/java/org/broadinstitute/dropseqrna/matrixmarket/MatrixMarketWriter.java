@@ -43,6 +43,7 @@ public class MatrixMarketWriter
     private final long numCols;
     private final long numNonZeroElements;
     private long numElementsWritten;
+    private final StringBuilder tripletBuilder = new StringBuilder(48);
 
     /**
      *
@@ -148,7 +149,10 @@ public class MatrixMarketWriter
     public void writeTriplet(final long row, final long col, final int val) {
         try {
             assertGoodIndices(row, col);
-            writer.write(String.format("%d\t%d\t%d\n", row+1, col+1, val));
+            // Appending is much cheaper than String.format, which dominates writing hundreds of millions of triplets.
+            tripletBuilder.setLength(0);
+            tripletBuilder.append(row + 1).append('\t').append(col + 1).append('\t').append(val).append('\n');
+            writer.append(tripletBuilder);
         } catch (IOException e) {
             throw new RuntimeIOException("Exception writing " + filename, e);
         }
