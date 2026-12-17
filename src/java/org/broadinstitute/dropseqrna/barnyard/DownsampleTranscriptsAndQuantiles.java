@@ -26,13 +26,16 @@ package org.broadinstitute.dropseqrna.barnyard;
 import com.google.common.collect.Lists;
 import htsjdk.samtools.util.CloserUtil;
 import htsjdk.samtools.util.IOUtil;
+import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.StringUtil;
 import org.broadinstitute.barclay.argparser.Argument;
+import org.broadinstitute.barclay.argparser.Hidden;
 import org.broadinstitute.barclay.argparser.CommandLineProgramProperties;
 import org.broadinstitute.dropseqrna.barnyard.digitalexpression.UMICollection;
 import org.broadinstitute.dropseqrna.cmdline.DropSeq;
 import org.broadinstitute.dropseqrna.utils.ObjectCounter;
 import org.broadinstitute.dropseqrna.utils.io.ErrorCheckingPrintStream;
+import org.broadinstitute.dropseqrna.utils.io.ReaderThreads;
 import picard.cmdline.CommandLineProgram;
 import picard.sam.util.Pair;
 
@@ -108,16 +111,31 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
             "highly correlated but slightly different, due to different random seeds.", optional = true)
     public int NUM_THREADS = 1;
 
+    @Hidden
+    @Argument(doc = "Threads that read, decompress and split the lines of INPUT ahead of the calling thread, for the " +
+            "histogram.  Given together with WORKER_THREADS, in which case NUM_THREADS is ignored.  0 reads on the calling thread.",
+            optional = true)
+    public Integer READER_THREADS = null;
+
+    @Hidden
+    @Argument(doc = "Threads that downsample cells, for the histogram.  Given together with READER_THREADS, in which " +
+            "case NUM_THREADS is ignored.  0 downsamples on the calling thread with a single random stream.", optional = true)
+    public Integer WORKER_THREADS = null;
+
+    private static final Log log = Log.getInstance(DownsampleTranscriptsAndQuantiles.class);
     private SplittableRandom random;
     private final ObjectCounter<String> transcriptsPerCell = new ObjectCounter<>();
     private Set<String> cellBarcodes;
     private ForkJoinPool pool;
 
 
-    /** One empty histogram of reads per UMI for each downsampling rate. */
-    private Map<Double, ObjectCounter<Integer>> newHistograms() {
-        final Map<Double, ObjectCounter<Integer>> hists = new LinkedHashMap<>();
-        for (final double r : DOWNSAMPLING_RATES) hists.put(r, new ObjectCounter<>());
+    /**
+     * Histogram of reads per UMI, one per downsampling rate (in the order of DOWNSAMPLING_RATES): hist[rate][n] is the
+     * number of UMIs with n reads at that rate.
+     */
+    private long[][] newHistograms() {
+        final long[][] hists = new long[DOWNSAMPLING_RATES.size()][];
+        Arrays.fill(hists, new long[0]);
         return hists;
     }
 
@@ -125,25 +143,26 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
      * Downsample every UMI of one cell at each rate and add the resulting read counts to 'histograms'.
      * Used by both the single- and multi-threaded paths.
      */
-    private void addDownsampledCounts(final Map<Double, ObjectCounter<Integer>> histograms,
+    private void addDownsampledCounts(final long[][] histograms,
                                       final List<UMICollection> umiCollections, final SplittableRandom random) {
         for (final UMICollection uc : umiCollections) {
             // EG: gene with 4 UMIs with read support [4, 3, 1, 1] passed to all downsample rates.
             // Sorted once per collection; the order fixes which random numbers each UMI gets.
             final int[] readCounts = uc.getReadCountsDescending();
-            for (final double rate : DOWNSAMPLING_RATES) {
-                final ObjectCounter<Integer> histogram = histograms.get(rate);
-                for (final int down : downsampleReadCounts(readCounts, rate, random)) histogram.increment(down);
+            if (readCounts.length == 0) continue;
+            // Largest count first, so one growth of each histogram covers the whole collection.
+            for (int r = 0; r < histograms.length; r++) {
+                if (histograms[r].length <= readCounts[0]) histograms[r] = Arrays.copyOf(histograms[r], readCounts[0] + 1);
+            }
+            for (int r = 0; r < histograms.length; r++) {
+                final double rate = DOWNSAMPLING_RATES.get(r);
+                final long[] histogram = histograms[r];
+                for (final int count : readCounts) {
+                    final int down = UMICollection.downsampleReadCount(count, rate, random);
+                    if (down >= 1) histogram[down]++;
+                }
             }
         }
-    }
-
-    /** Downsample each UMI's read count at 'rate'; returns the counts of the UMIs that keep at least one read. */
-    private int[] downsampleReadCounts(final int[] readCounts, final double rate, final SplittableRandom random) {
-        return Arrays.stream(readCounts)
-                .map(count -> UMICollection.downsampleReadCount(count, rate, random))
-                .filter(down -> down >= 1)
-                .toArray();
     }
 
     /**
@@ -263,15 +282,19 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
     }
 
     private void writeDownsampledHistogram() throws IOException {
-        UMICollectionByCellParser iter = new UMICollectionByCellParser(INPUT, false, cellBarcodes);
+        final int numThreads = (NUM_THREADS > 0 ? NUM_THREADS : Runtime.getRuntime().availableProcessors() + NUM_THREADS);
+        final int readerThreads = READER_THREADS != null && WORKER_THREADS != null ? READER_THREADS : (numThreads > 1 ? 1 : 0);
+        final int workerThreads = READER_THREADS != null && WORKER_THREADS != null ? WORKER_THREADS : numThreads - 1;
+        log.info("Using " + readerThreads + " reader threads and " + workerThreads + " worker threads.");
+        final ReaderThreads readExecutor = new ReaderThreads(readerThreads, "DownsampleTranscriptsAndQuantiles-reader");
+        final UMICollectionByCellParser iter = new UMICollectionByCellParser(INPUT, false, cellBarcodes, readExecutor);
         if (!iter.hasNext()) {
             throw new IOException("File " + INPUT + " is empty!");
         }
 
-        final Map<Double, ObjectCounter<Integer>> globalHists = newHistograms();
-        final int numThreads = (NUM_THREADS > 0 ? NUM_THREADS : Runtime.getRuntime().availableProcessors() + NUM_THREADS);
-        if (numThreads > 1) {
-            downsampleHistogramsInParallel(iter, globalHists, numThreads - 1);
+        final long[][] globalHists = newHistograms();
+        if (workerThreads > 0) {
+            downsampleHistogramsInParallel(iter, globalHists, workerThreads);
         } else {
             // iterate over cells, keep valid cells, and update global histograms
             while (iter.hasNext()) {
@@ -279,6 +302,7 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
                 addDownsampledCounts(globalHists, iter.next(), random);
             }
         }
+        readExecutor.close();
 
         // write global histograms
         writeDownsampledHistogramTable(globalHists);
@@ -293,16 +317,16 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
      * random stream across all cells.)
      */
     private void downsampleHistogramsInParallel(final UMICollectionByCellParser iter,
-                                                final Map<Double, ObjectCounter<Integer>> globalHists,
+                                                final long[][] globalHists,
                                                 final int numWorkers) {
         final List<UMICollection> endMarker = new ArrayList<>();
         final BlockingQueue<List<UMICollection>> queue = new ArrayBlockingQueue<>(numWorkers * 4);
         final AtomicReference<Throwable> failure = new AtomicReference<>();
         final ExecutorService workers = Executors.newFixedThreadPool(numWorkers);
-        final List<Future<Map<Double, ObjectCounter<Integer>>>> results = new ArrayList<>();
+        final List<Future<long[][]>> results = new ArrayList<>();
         for (int i = 0; i < numWorkers; i++) {
             results.add(workers.submit(() -> {
-                final Map<Double, ObjectCounter<Integer>> hists = newHistograms();
+                final long[][] hists = newHistograms();
                 List<UMICollection> cell;
                 // Keep draining after a failure so the producer never blocks.
                 while ((cell = queue.take()) != endMarker) {
@@ -323,8 +347,12 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
         try {
             while (iter.hasNext() && failure.get() == null) queue.put(iter.next());
             for (int i = 0; i < numWorkers; i++) queue.put(endMarker);
-            for (final Future<Map<Double, ObjectCounter<Integer>>> result : results) {
-                for (final double r : DOWNSAMPLING_RATES) globalHists.get(r).increment(result.get().get(r));
+            for (final Future<long[][]> result : results) {
+                final long[][] hists = result.get();
+                for (int r = 0; r < globalHists.length; r++) {
+                    if (globalHists[r].length < hists[r].length) globalHists[r] = Arrays.copyOf(globalHists[r], hists[r].length);
+                    for (int n = 0; n < hists[r].length; n++) globalHists[r][n] += hists[r][n];
+                }
             }
         } catch (InterruptedException | ExecutionException e) {
             throw new RuntimeException(e);
@@ -335,7 +363,7 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
     }
 
     /** Write wide TSV: num_reads_per_UMI, then counts_<rate> for each rate in DOWNSAMPLING_RATES. */
-    private void writeDownsampledHistogramTable(final Map<Double, ObjectCounter<Integer>> globalHists) throws IOException {
+    private void writeDownsampledHistogramTable(final long[][] globalHists) throws IOException {
         try (PrintStream w = new ErrorCheckingPrintStream(IOUtil.openFileForWriting(OUTPUT_HISTOGRAM_FILE))) {
             // stable rate order
             final List<Double> rates = new ArrayList<>(DOWNSAMPLING_RATES);
@@ -346,20 +374,19 @@ public class DownsampleTranscriptsAndQuantiles extends CommandLineProgram {
                     .collect(Collectors.joining("\t"));
             w.println(header);
 
-            // union of all bins across rates
-            final java.util.TreeSet<Integer> bins = new java.util.TreeSet<>();
-            for (final Double r : rates) bins.addAll(globalHists.get(r).getKeys());
-
-            // rows
-            for (final Integer j : bins) {
+            // rows: every bin that has a count at some rate
+            int numBins = 0;
+            for (final long[] h : globalHists) numBins = Math.max(numBins, h.length);
+            for (int j = 0; j < numBins; j++) {
                 final StringBuilder sb = new StringBuilder();
+                boolean any = false;
                 sb.append(j);
-                for (final Double r : rates) {
-                    final ObjectCounter<Integer> h = globalHists.get(r);
-                    final Integer c = h.getCountForKey(j);
-                    sb.append('\t').append(c == null ? 0 : c.intValue());
+                for (final long[] h : globalHists) {
+                    final long c = j < h.length ? h[j] : 0;
+                    any |= c != 0;
+                    sb.append('\t').append(c);
                 }
-                w.println(sb.toString());
+                if (any) w.println(sb.toString());
             }
         }
     }
