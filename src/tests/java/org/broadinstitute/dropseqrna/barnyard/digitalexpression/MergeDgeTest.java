@@ -157,4 +157,42 @@ public class MergeDgeTest {
                 DGEMatrix.parseFile(dgeMatrixMerger.OUTPUT, dgeMatrixMerger.OUTPUT_FEATURES, dgeMatrixMerger.OUTPUT_CELLS, "")));
 
     }
+
+    /**
+     * A threaded (BGZF) .gz Matrix Market output has the same text as the stock gzip output, and is read back by the
+     * ordinary gzip reader.  Covers NUM_THREADS > 1 and the hidden WRITER_THREADS 1 (BGZF on the calling thread).
+     */
+    @Test
+    public void testMMSparse10XBgzfOutputMatchesStockOutput() throws java.io.IOException {
+        final File stock = runSparse10X(1, null);
+        final List<String> stockText = readGzipLines(stock);
+        for (final File threaded : List.of(runSparse10X(2, null), runSparse10X(1, 1))) {
+            Assert.assertEquals(readGzipLines(threaded), stockText);
+        }
+
+        final MergeDge invalid = new MergeDge();
+        invalid.NUM_THREADS = 0;
+        Assert.assertNotNull(invalid.customCommandLineValidation());
+    }
+
+    private File runSparse10X(final int numThreads, final Integer writerThreads) {
+        final MergeDge merger = new MergeDge();
+        merger.INPUT = List.of(TEST_DGE);
+        merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".bgzf.matrix.mtx.gz");
+        merger.OUTPUT_FEATURES = TestUtils.getTempReportFile("MergeDge", ".features.tsv.gz");
+        merger.OUTPUT_CELLS = TestUtils.getTempReportFile("MergeDge", ".barcodes.tsv.gz");
+        merger.OUTPUT_HEADER = false;
+        merger.OUTPUT_FORMAT = DGEMatrix.FileFormat.MM_SPARSE_10X;
+        merger.NUM_THREADS = numThreads;
+        merger.WRITER_THREADS = writerThreads;
+        Assert.assertEquals(merger.doWork(), 0);
+        return merger.OUTPUT;
+    }
+
+    private static List<String> readGzipLines(final File file) throws java.io.IOException {
+        try (java.io.BufferedReader reader = new java.io.BufferedReader(new java.io.InputStreamReader(
+                new java.util.zip.GZIPInputStream(new java.io.FileInputStream(file))))) {
+            return reader.lines().toList();
+        }
+    }
 }

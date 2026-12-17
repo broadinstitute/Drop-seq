@@ -26,11 +26,14 @@ package org.broadinstitute.dropseqrna.matrixmarket;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.RuntimeIOException;
 import htsjdk.samtools.util.StringUtil;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
 
 import java.io.BufferedWriter;
 import java.io.Closeable;
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 
 public class MatrixMarketWriter
@@ -63,8 +66,36 @@ public class MatrixMarketWriter
                               final List<String> colNames,
                               final String rowNamesLabel,
                               final String colNamesLabel) {
-        this(IOUtil.openFileForBufferedWriting(outputFile), outputFile.getAbsolutePath(), elementType,
+        this(outputFile, 0, elementType, numRows, numCols, numNonZeroElements, rowNames, colNames, rowNamesLabel, colNamesLabel);
+    }
+
+    /**
+     * As the constructor above, with a choice of how a .gz output is compressed.
+     * @param compressionThreads If 0, a .gz output is written with the stock gzip writer.  If 1 or more, it is written
+     *                           as BGZF (valid gzip) by {@link ParallelBgzfOutputStream}, which compresses on that many
+     *                           threads (1 = on the calling thread) with htsjdk's deflater, libdeflate if
+     *                           --USE_JDK_DEFLATER is true.  The compressed bytes differ, the decompressed text does not.
+     */
+    public MatrixMarketWriter(final File outputFile,
+                              final int compressionThreads,
+                              final MatrixMarketConstants.ElementType elementType,
+                              final int numRows,
+                              final int numCols,
+                              final long numNonZeroElements,
+                              final List<String> rowNames,
+                              final List<String> colNames,
+                              final String rowNamesLabel,
+                              final String colNamesLabel) {
+        this(openForBufferedWriting(outputFile, compressionThreads), outputFile.getAbsolutePath(), elementType,
                 numRows, numCols, numNonZeroElements, rowNames, colNames, rowNamesLabel, colNamesLabel);
+    }
+
+    private static BufferedWriter openForBufferedWriting(final File outputFile, final int compressionThreads) {
+        if (compressionThreads <= 0) {
+            return IOUtil.openFileForBufferedWriting(outputFile);
+        }
+        return new BufferedWriter(new OutputStreamWriter(
+                ParallelBgzfOutputStream.openFileForWriting(outputFile, compressionThreads), StandardCharsets.UTF_8), 1 << 16);
     }
 
     /**

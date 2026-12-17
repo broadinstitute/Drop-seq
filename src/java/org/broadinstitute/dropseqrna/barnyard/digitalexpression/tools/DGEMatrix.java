@@ -824,14 +824,23 @@ public class DGEMatrix {
         writeFile(output, formatAsInteger, format, null);
     }
     public void writeFile (final File output, final boolean formatAsInteger, final FileFormat format, final DgeHeader header) {
+		writeFile(output, formatAsInteger, format, header, 0);
+	}
+
+	/**
+	 * @param compressionThreads For the Matrix Market formats only: 0 writes a .gz output with the stock gzip writer;
+	 *                           1 or more writes BGZF compressed on that many threads, see {@link MatrixMarketWriter}.
+	 */
+    public void writeFile (final File output, final boolean formatAsInteger, final FileFormat format, final DgeHeader header,
+						   final int compressionThreads) {
 		if (format == FileFormat.DENSE)
 			writeDenseDgeFile(output, formatAsInteger, header);
 		else if (format == FileFormat.MM_SPARSE) {
             if (header != null)
 				throw new IllegalArgumentException("DGE header not support for sparse matrix formats");
-            writeDropSeqMatrixMarket(output, formatAsInteger, false, true);
+            writeDropSeqMatrixMarket(output, formatAsInteger, false, true, compressionThreads);
         } else
-			writeDropSeqMatrixMarket(output, formatAsInteger, false, false);
+			writeDropSeqMatrixMarket(output, formatAsInteger, false, false, compressionThreads);
 	}
 
 	public void writeDenseDgeFile(final File output, final boolean formatAsInteger) {
@@ -882,6 +891,11 @@ public class DGEMatrix {
 
 	public void writeDropSeqMatrixMarket(final File output, final boolean formatAsInteger, final boolean transpose,
 										 final boolean putNamesInComments) {
+		writeDropSeqMatrixMarket(output, formatAsInteger, transpose, putNamesInComments, 0);
+	}
+
+	public void writeDropSeqMatrixMarket(final File output, final boolean formatAsInteger, final boolean transpose,
+										 final boolean putNamesInComments, final int compressionThreads) {
 		try {
 			IOUtil.assertFileIsWritable(output);
 			final int cardinality;
@@ -889,7 +903,7 @@ public class DGEMatrix {
 				cardinality = ((SparseMatrix) expressionMatrix).cardinality();
 			else
 				cardinality = expressionMatrix.columns() * expressionMatrix.columns();
-			final MatrixMarketWriter writer = new MatrixMarketWriter(output,
+			final MatrixMarketWriter writer = new MatrixMarketWriter(output, compressionThreads,
 					formatAsInteger? MatrixMarketConstants.ElementType.integer: MatrixMarketConstants.ElementType.real,
 					transpose? expressionMatrix.columns(): expressionMatrix.rows(),
 					transpose? expressionMatrix.rows(): expressionMatrix.columns(),
