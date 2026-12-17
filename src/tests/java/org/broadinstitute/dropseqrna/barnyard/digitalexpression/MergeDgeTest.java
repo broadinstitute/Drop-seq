@@ -166,7 +166,7 @@ public class MergeDgeTest {
     public void testMMSparse10XBgzfOutputMatchesStockOutput() throws java.io.IOException {
         final File stock = runSparse10X(1, null);
         final List<String> stockText = readGzipLines(stock);
-        for (final File threaded : List.of(runSparse10X(2, null), runSparse10X(1, 1))) {
+        for (final File threaded : List.of(runSparse10X(2, null), runSparse10X(1, 1), runSparse10X(1, null, true))) {
             Assert.assertEquals(readGzipLines(threaded), stockText);
         }
 
@@ -176,7 +176,12 @@ public class MergeDgeTest {
     }
 
     private File runSparse10X(final int numThreads, final Integer writerThreads) {
+        return runSparse10X(numThreads, writerThreads, false);
+    }
+
+    private File runSparse10X(final int numThreads, final Integer writerThreads, final boolean useJdkDeflater) {
         final MergeDge merger = new MergeDge();
+        merger.USE_JDK_DEFLATER = useJdkDeflater;
         merger.INPUT = List.of(TEST_DGE);
         merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".bgzf.matrix.mtx.gz");
         merger.OUTPUT_FEATURES = TestUtils.getTempReportFile("MergeDge", ".features.tsv.gz");
@@ -208,7 +213,7 @@ public class MergeDgeTest {
             // zeros are written as 0 or 0.0, depending on the format
             Assert.assertTrue(stockText.stream().skip(1).anyMatch(line -> line.contains(integerFormat ? "\t0\t" : "\t0.0\t")));
             for (final File threaded : List.of(runDense(2, null, integerFormat), runDense(4, null, integerFormat),
-                    runDense(1, 1, integerFormat))) {
+                    runDense(1, 1, integerFormat), runDense(1, null, integerFormat, true))) {
                 Assert.assertEquals(readGzipLines(threaded), stockText);
             }
             if (integerFormat) {
@@ -218,7 +223,12 @@ public class MergeDgeTest {
     }
 
     private File runDense(final int numThreads, final Integer writerThreads, final boolean integerFormat) {
+        return runDense(numThreads, writerThreads, integerFormat, false);
+    }
+
+    private File runDense(final int numThreads, final Integer writerThreads, final boolean integerFormat, final boolean useJdkDeflater) {
         final MergeDge merger = new MergeDge();
+        merger.USE_JDK_DEFLATER = useJdkDeflater;
         merger.INPUT = List.of(TEST_DGE);
         merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".dense.txt.gz");
         merger.OUTPUT_HEADER = false;

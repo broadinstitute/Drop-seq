@@ -78,7 +78,8 @@ public class MergeDge
 	public DgeHeaderMerger.Stringency HEADER_STRINGENCY = DgeHeaderMerger.Stringency.STRICT;
 
 	@Argument(doc="Number of threads.  With more than 1, a .gz output is compressed as BGZF (valid gzip) on that many " +
-			"threads.  The default of 1 keeps the stock gzip writer.", optional = true)
+			"threads.  The default of 1 keeps the stock gzip writer, unless USE_JDK_DEFLATER is true: then it writes BGZF " +
+			"on the calling thread, with the faster libdeflate deflater.", optional = true)
 	public int NUM_THREADS = 1;
 
 	@Hidden
@@ -147,8 +148,16 @@ public class MergeDge
             mergedHeader = null;
         }
 		log.info("Writing output");
-		// 0 keeps the stock gzip writer, which is what a single thread has always used.
-		final int compressionThreads = WRITER_THREADS != null ? WRITER_THREADS : (NUM_THREADS > 1 ? NUM_THREADS : 0);
+		// 0 is the stock gzip writer, which is what a single thread has always used.  With --USE_JDK_DEFLATER true even
+		// one thread writes BGZF (on the calling thread), because that is how the faster libdeflate deflater is reached.
+		final int compressionThreads;
+		if (WRITER_THREADS != null) {
+			compressionThreads = WRITER_THREADS;
+		} else if (NUM_THREADS > 1) {
+			compressionThreads = NUM_THREADS;
+		} else {
+			compressionThreads = Boolean.TRUE.equals(USE_JDK_DEFLATER) ? 1 : 0;
+		}
 		log.info("Compressing output with ", compressionThreads == 0 ? "stock gzip writer" : compressionThreads + " BGZF thread(s)");
 		dge.writeFile(this.OUTPUT, INTEGER_FORMAT, OUTPUT_FORMAT, mergedHeader, compressionThreads);
 
