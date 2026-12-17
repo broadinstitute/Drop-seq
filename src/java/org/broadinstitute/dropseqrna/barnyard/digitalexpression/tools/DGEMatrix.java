@@ -27,6 +27,7 @@ import htsjdk.samtools.util.CloserUtil;
 import htsjdk.samtools.util.IOUtil;
 import htsjdk.samtools.util.Log;
 import htsjdk.samtools.util.ProgressLogger;
+import htsjdk.samtools.util.RuntimeIOException;
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.ArrayUtils;
 import org.apache.commons.lang3.StringUtils;
@@ -47,6 +48,7 @@ import picard.util.BasicInputParser;
 import picard.util.TabbedInputParser;
 
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 /**
@@ -581,54 +583,132 @@ public class DGEMatrix {
 	}
 
     public static DGEMatrix parseDenseFile(final File input, final String cellBarcodePrefix, final boolean verbose) {
-        // get lines in the file to determine the row dimensions.
-        if (verbose) log.info("Getting lines in input file");
-        int lines = DGEMatrix.countLines(input);
-
         // The reading of the header here is only to remove the header from the input stream.
         final BufferedInputStream inputStream = new BufferedInputStream(IOUtil.openFileForReading(input));
         new DgeHeaderCodec().decode(inputStream, input.getAbsolutePath());
 
+        try (final BufferedReader reader = new BufferedReader(new InputStreamReader(inputStream, StandardCharsets.UTF_8), 1 << 16)) {
+            final String headerLine = nextNonEmptyLine(reader);
+            if (headerLine == null)
+                return new DGEMatrix(new ArrayList<String>(), new ArrayList<String>(), CRSMatrix.zero(0, 0));
 
-        TabbedInputParser parser = new TabbedInputParser(false, inputStream);
-        if (!parser.hasNext())  {
-            parser.close();
-            return new DGEMatrix(new ArrayList<String>(), new ArrayList<String>(), CRSMatrix.zero(0, 0));
-        }
+            final String [] header = headerLine.split("\t", -1);
+            final int numCells = header.length - 1;
 
-        String [] header = parser.next();
-        int numCells= header.length-1;
+            final ArrayList<String> cellBarcodes = new ArrayList<> (numCells);
+            for (int i = 1; i < header.length; i++)
+                if (cellBarcodePrefix != null)
+                    cellBarcodes.add(cellBarcodePrefix + header[i]);
+                else
+                    cellBarcodes.add(header[i]);
 
-        ArrayList<String> cellBarcodes = new ArrayList<> (numCells);
-        for (int i=1; i<header.length; i++)
-            if (cellBarcodePrefix!=null)
-                cellBarcodes.add(cellBarcodePrefix + header[i]);
-            else
-                cellBarcodes.add(header[i]);
-        if (verbose) log.info("Found [" + (lines-1) + "] genes and [" + cellBarcodes.size() +"] cells");
-
-        // initialize the sparse matrix
-        CRSMatrix m = CRSMatrix.zero(lines-1, cellBarcodes.size());
-
-        List<String> geneNames = new ArrayList<>();
-
-        int rowIdx=0;
-        while(parser.hasNext()) {
-            String [] line =parser.next();
-            String gene = line[0];
-            geneNames.add(gene);
-            for (int columnIdx=1; columnIdx<line.length; columnIdx++) {
-                double expression=Double.parseDouble(line[columnIdx]);
-                if (expression!=0)
-                    m.set(rowIdx, columnIdx-1, expression);
+            // Most values in a DGE are 0.  Only the non-zero values are parsed as numbers, and the matrix is built
+            // directly from its sparse arrays, so the number of genes need not be known up front.
+            final CrsBuilder crs = new CrsBuilder();
+            final List<String> geneNames = new ArrayList<>();
+            String line;
+            while ((line = nextNonEmptyLine(reader)) != null) {
+                int end = line.indexOf('\t');
+                geneNames.add(end < 0 ? line : line.substring(0, end));
+                int column = -1;
+                while (end >= 0) {
+                    final int start = end + 1;
+                    end = line.indexOf('\t', start);
+                    final int stop = end < 0 ? line.length() : end;
+                    column++;
+                    if (stop - start == 1 && line.charAt(start) == '0')
+                        continue;
+                    final double expression = Double.parseDouble(line.substring(start, stop));
+                    if (expression != 0) {
+                        if (column >= numCells)
+                            throw new IllegalArgumentException("Line for gene [" + geneNames.getLast() + "] in " +
+                                    input.getAbsolutePath() + " has more values than the [" + numCells + "] cells in the header");
+                        crs.add(column, expression);
+                    }
+                }
+                if (column >= numCells)
+                    throw new IllegalArgumentException("Line for gene [" + geneNames.getLast() + "] in " +
+                            input.getAbsolutePath() + " has more values than the [" + numCells + "] cells in the header");
+                crs.endRow();
+                if (verbose && geneNames.size() % 1000 == 0)
+                    log.info("Parsed [" + geneNames.size() + "] lines of DGE File [" + input.getName() + "]");
             }
-            rowIdx++;
-            if (rowIdx%1000==0)
-            	if (verbose) log.info("Parsed [" + rowIdx +"] lines of DGE File [" + input.getName() +"]");
+            if (verbose) log.info("Found [" + geneNames.size() + "] genes and [" + cellBarcodes.size() + "] cells");
+            return new DGEMatrix(cellBarcodes, geneNames, crs.build(geneNames.size(), numCells));
+        } catch (IOException e) {
+            throw new RuntimeIOException("Trouble reading " + input.getAbsolutePath(), e);
+        }
+    }
+
+    private static String nextNonEmptyLine(final BufferedReader reader) throws IOException {
+        String line;
+        while ((line = reader.readLine()) != null)
+            if (!line.isEmpty()) return line;
+        return null;
+    }
+
+    /**
+     * Accumulates the non-zero values of a matrix row by row, then makes a CRSMatrix from them in one step.
+     * Faster than CRSMatrix.set, which searches and grows the matrix's arrays for every value, and it needs no
+     * count of the rows in advance.  The values are kept in fixed size chunks so that growing does not copy them.
+     */
+    private static final class CrsBuilder {
+        private static final int CHUNK_SIZE = 1 << 20;
+        private final List<double []> valueChunks = new ArrayList<>();
+        private final List<int []> columnChunks = new ArrayList<>();
+        private double [] values;
+        private int [] columns;
+        private int usedInChunk = CHUNK_SIZE;
+        private long size = 0;
+        private int [] rowPointers = new int[1024];
+        private int numRows = 0;
+
+        void add(final int column, final double value) {
+            if (usedInChunk == CHUNK_SIZE) {
+                values = new double[CHUNK_SIZE];
+                columns = new int[CHUNK_SIZE];
+                valueChunks.add(values);
+                columnChunks.add(columns);
+                usedInChunk = 0;
+            }
+            values[usedInChunk] = value;
+            columns[usedInChunk] = column;
+            usedInChunk++;
+            size++;
         }
 
-        parser.close();
-		return (new DGEMatrix(cellBarcodes, geneNames, m));
+        void endRow() {
+            if (size > Integer.MAX_VALUE)
+                throw new IllegalStateException("This matrix has > 2^31 non-zero values and can't be processed by the CRSMatrix API");
+            if (numRows + 1 >= rowPointers.length)
+                rowPointers = Arrays.copyOf(rowPointers, rowPointers.length * 2);
+            rowPointers[++numRows] = (int) size;
+        }
+
+        CRSMatrix build(final int rows, final int cols) {
+            final int cardinality = (int) size;
+            // Values first, then columns, dropping each chunk once it has been copied, so that the data is never
+            // held twice in full.
+            final double [] allValues = new double[cardinality];
+            int copied = 0;
+            for (int i = 0; i < valueChunks.size(); i++) {
+                final int n = Math.min(CHUNK_SIZE, cardinality - copied);
+                System.arraycopy(valueChunks.get(i), 0, allValues, copied, n);
+                valueChunks.set(i, null);
+                copied += n;
+            }
+            values = null;
+            final int [] allColumns = new int[cardinality];
+            copied = 0;
+            for (int i = 0; i < columnChunks.size(); i++) {
+                final int n = Math.min(CHUNK_SIZE, cardinality - copied);
+                System.arraycopy(columnChunks.get(i), 0, allColumns, copied, n);
+                columnChunks.set(i, null);
+                copied += n;
+            }
+            columns = null;
+            return new CRSMatrix(rows, cols, cardinality, allValues, allColumns, Arrays.copyOf(rowPointers, rows + 1));
+        }
     }
 
     /**
@@ -721,23 +801,6 @@ public class DGEMatrix {
 	public static DGEMatrix parseFile (final File input) {
 		return parseFile(input, null);
 	}
-
-	private static int countLines(final File input) {
-        BasicInputParser bip = null;
-        try {
-            int cnt = 0;
-            final BufferedInputStream inputStream = new BufferedInputStream(IOUtil.openFileForReading(input));
-            // Skip header if present
-            new DgeHeaderCodec().decode(inputStream, input.getAbsolutePath());
-            bip = new BasicInputParser(true, inputStream);
-            while (bip.hasNext())
-				bip.next();
-            cnt= bip.getCurrentLineNumber();
-            return cnt;
-        } finally {
-            CloserUtil.close(bip);
-        }
-    }
 
 	public static FileFormat detectFileFormat(final File input) {
             if (MatrixMarketReader.isMatrixMarket(input)) {

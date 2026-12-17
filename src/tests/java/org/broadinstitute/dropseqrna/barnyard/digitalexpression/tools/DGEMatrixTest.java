@@ -439,4 +439,31 @@ public class DGEMatrixTest {
 			}
 		}
 	}
+
+	/**
+	 * Zeros written as "0", "0.0" or "-0" are not stored, other values (including decimals) are, a gene with no
+	 * expression and a short line (fewer values than cells) are zeros, and a line with more values than cells is an error.
+	 */
+	@Test
+	public void parseDenseFileZerosDecimalsAndShortLines() throws IOException {
+		final File dge = File.createTempFile("dge_zeros", ".txt");
+		dge.deleteOnExit();
+		java.nio.file.Files.writeString(dge.toPath(),
+				"#DGE\tVERSION:1.1\tEXPRESSION_FORMAT:raw\n" +
+				"GENE\tCELL1\tCELL2\tCELL3\n" +
+				"GA\t0\t2.5\t0.0\n" +
+				"GB\t0\t0\t0\n" +
+				"GC\t7\t-0\t3\n" +
+				"GD\t1\n");
+		final DGEMatrix result = DGEMatrix.parseFile(dge, "P_");
+		Assert.assertEquals(result.getCellBarcodes(), Arrays.asList("P_CELL1", "P_CELL2", "P_CELL3"));
+		Assert.assertEquals(result.getGenes(), Arrays.asList("GA", "GB", "GC", "GD"));
+		Assert.assertEquals(result.getExpression("GA"), new double[]{0, 2.5, 0}, 0.0);
+		Assert.assertEquals(result.getExpression("GB"), new double[]{0, 0, 0}, 0.0);
+		Assert.assertEquals(result.getExpression("GC"), new double[]{7, 0, 3}, 0.0);
+		Assert.assertEquals(result.getExpression("GD"), new double[]{1, 0, 0}, 0.0);
+
+		java.nio.file.Files.writeString(dge.toPath(), "GENE\tCELL1\tCELL2\nGA\t1\t2\t3\n");
+		Assert.assertThrows(IllegalArgumentException.class, () -> DGEMatrix.parseFile(dge));
+	}
 }
