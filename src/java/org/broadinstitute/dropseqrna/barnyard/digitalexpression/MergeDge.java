@@ -77,12 +77,12 @@ public class MergeDge
 	@Argument(doc="How strict to be when merging DGE headers")
 	public DgeHeaderMerger.Stringency HEADER_STRINGENCY = DgeHeaderMerger.Stringency.STRICT;
 
-	@Argument(doc="Number of threads.  With more than 1, a .gz Matrix Market output is compressed as BGZF (valid gzip) on " +
-			"that many threads.  The default of 1 keeps the stock gzip writer.", optional = true)
+	@Argument(doc="Number of threads.  With more than 1, a .gz output is compressed as BGZF (valid gzip) on that many " +
+			"threads.  The default of 1 keeps the stock gzip writer.", optional = true)
 	public int NUM_THREADS = 1;
 
 	@Hidden
-	@Argument(doc="Number of threads that compress a .gz Matrix Market output as BGZF.  1 compresses on the calling thread. " +
+	@Argument(doc="Number of threads that compress a .gz output as BGZF.  1 compresses on the calling thread.  " +
 			"If given, NUM_THREADS is ignored.", optional = true)
 	public Integer WRITER_THREADS;
 

@@ -36,6 +36,7 @@ import org.broadinstitute.dropseqrna.barnyard.digitalexpression.DgeHeaderCodec;
 import org.broadinstitute.dropseqrna.matrixmarket.MatrixMarketConstants;
 import org.broadinstitute.dropseqrna.matrixmarket.MatrixMarketReader;
 import org.broadinstitute.dropseqrna.matrixmarket.MatrixMarketWriter;
+import org.broadinstitute.dropseqrna.utils.io.ParallelBgzfOutputStream;
 import org.la4j.Matrix;
 import org.la4j.Vectors;
 import org.la4j.iterator.MatrixIterator;
@@ -828,13 +829,13 @@ public class DGEMatrix {
 	}
 
 	/**
-	 * @param compressionThreads For the Matrix Market formats only: 0 writes a .gz output with the stock gzip writer;
+	 * @param compressionThreads 0 writes a .gz output with the stock gzip writer;
 	 *                           1 or more writes BGZF compressed on that many threads, see {@link MatrixMarketWriter}.
 	 */
     public void writeFile (final File output, final boolean formatAsInteger, final FileFormat format, final DgeHeader header,
 						   final int compressionThreads) {
 		if (format == FileFormat.DENSE)
-			writeDenseDgeFile(output, formatAsInteger, header);
+			writeDenseDgeFile(output, formatAsInteger, header, compressionThreads);
 		else if (format == FileFormat.MM_SPARSE) {
             if (header != null)
 				throw new IllegalArgumentException("DGE header not support for sparse matrix formats");
@@ -848,11 +849,23 @@ public class DGEMatrix {
     }
 
     public void writeDenseDgeFile(final File output, final boolean formatAsInteger, final DgeHeader dgeHeader) {
+        writeDenseDgeFile(output, formatAsInteger, dgeHeader, 0);
+    }
+
+    /**
+     * @param compressionThreads 0 writes a .gz output with the stock gzip writer.  1 or more writes BGZF (valid gzip)
+     *                           compressed on that many threads, see {@link MatrixMarketWriter}.
+     */
+    public void writeDenseDgeFile(final File output, final boolean formatAsInteger, final DgeHeader dgeHeader,
+                                  final int compressionThreads) {
         try {
 			IOUtil.assertFileIsWritable(output);
 			List<String> cellBarcodes = this.getCellBarcodes();
 			List<String> genes = this.getGenes();
-			BufferedWriter out = new BufferedWriter(new OutputStreamWriter(IOUtil.openFileForWriting(output)));
+			final OutputStream outputStream = compressionThreads > 0
+					? ParallelBgzfOutputStream.openFileForWriting(output, compressionThreads)
+					: IOUtil.openFileForWriting(output);
+			BufferedWriter out = new BufferedWriter(new OutputStreamWriter(outputStream), 1 << 16);
 
             if (dgeHeader != null)
 				new DgeHeaderCodec().encode(out, dgeHeader);
@@ -867,19 +880,53 @@ public class DGEMatrix {
 			out.newLine();
 
 			// write body
-			for (String gene: genes) {
-                List<String> line = new ArrayList<>(cellBarcodes.size()+1);
-                line.add(gene);
-                double [] expressionByGene = this.getExpression(gene);
-                for (double exp: expressionByGene)
-					line.add(formatExpressionValue(exp, formatAsInteger));
-                String b = StringUtils.join(line, "\t");
-                out.write(b); out.newLine();
-            }
+			final String zero = formatExpressionValue(SPARSE_VALUE, formatAsInteger);
+			final StringBuilder sb = new StringBuilder();
+			for (final String gene : genes) {
+				sb.setLength(0);
+				appendDenseLine(sb, gene, formatAsInteger, zero);
+				out.append(sb);
+			}
 			out.close();
 		} catch (IOException e) {
 			throw new RuntimeException("Trouble writing " + output.getAbsolutePath(), e);
 		}
+	}
+
+	/**
+	 * Appends one line of a dense DGE: the gene, then its value in every cell, tab separated.  Zeros are the
+	 * preformatted text {@code zero}, so only the non-zero values of a sparse matrix are formatted.
+	 */
+	private void appendDenseLine(final StringBuilder sb, final String gene, final boolean formatAsInteger, final String zero) {
+		sb.append(gene);
+		final int numCells = this.cellBarcodeMap.size();
+		if (this.expressionMatrix instanceof CRSMatrix) {
+			final VectorIterator it = ((CRSMatrix) this.expressionMatrix).nonZeroIteratorOfRow(this.geneMap.get(gene));
+			int column = 0;
+			while (it.hasNext()) {
+				final double value = it.next();
+				for (final int next = it.index(); column < next; column++)
+					sb.append('\t').append(zero);
+				sb.append('\t');
+				appendExpressionValue(sb, value, formatAsInteger);
+				column++;
+			}
+			for (; column < numCells; column++)
+				sb.append('\t').append(zero);
+		} else {
+			for (final double value : this.getExpression(gene)) {
+				sb.append('\t');
+				appendExpressionValue(sb, value, formatAsInteger);
+			}
+		}
+		sb.append(System.lineSeparator());
+	}
+
+	private void appendExpressionValue(final StringBuilder sb, final double exp, final boolean formatAsInteger) {
+		if (formatAsInteger)
+			sb.append((int) exp);
+		else
+			sb.append(exp);
 	}
 
 	private String formatExpressionValue(final double exp, final boolean formatAsInteger) {

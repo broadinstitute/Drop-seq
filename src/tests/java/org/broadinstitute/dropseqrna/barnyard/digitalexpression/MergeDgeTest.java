@@ -195,4 +195,38 @@ public class MergeDgeTest {
             return reader.lines().toList();
         }
     }
+
+    /**
+     * A dense output has the same text with BGZF compression on several threads as with the stock gzip writer, for
+     * integer and for real formatting, and reads back as the input.
+     */
+    @Test
+    public void testDenseBgzfOutputMatchesStockOutput() throws java.io.IOException {
+        for (final boolean integerFormat : new boolean[]{true, false}) {
+            final File stock = runDense(1, null, integerFormat);
+            final List<String> stockText = readGzipLines(stock);
+            // zeros are written as 0 or 0.0, depending on the format
+            Assert.assertTrue(stockText.stream().skip(1).anyMatch(line -> line.contains(integerFormat ? "\t0\t" : "\t0.0\t")));
+            for (final File threaded : List.of(runDense(2, null, integerFormat), runDense(4, null, integerFormat),
+                    runDense(1, 1, integerFormat))) {
+                Assert.assertEquals(readGzipLines(threaded), stockText);
+            }
+            if (integerFormat) {
+                Assert.assertTrue(TestUtils.dgeMatricesAreEqual(TEST_DGE, stock));
+            }
+        }
+    }
+
+    private File runDense(final int numThreads, final Integer writerThreads, final boolean integerFormat) {
+        final MergeDge merger = new MergeDge();
+        merger.INPUT = List.of(TEST_DGE);
+        merger.OUTPUT = TestUtils.getTempReportFile("MergeDge", ".dense.txt.gz");
+        merger.OUTPUT_HEADER = false;
+        merger.INTEGER_FORMAT = integerFormat;
+        merger.OUTPUT_FORMAT = DGEMatrix.FileFormat.DENSE;
+        merger.NUM_THREADS = numThreads;
+        merger.WRITER_THREADS = writerThreads;
+        Assert.assertEquals(merger.doWork(), 0);
+        return merger.OUTPUT;
+    }
 }
