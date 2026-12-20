@@ -41,6 +41,7 @@ import org.broadinstitute.dropseqrna.utils.PairedSamRecordIterator;
 import org.broadinstitute.dropseqrna.utils.SamHeaderUtil;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamFileMergeUtil;
 import org.broadinstitute.dropseqrna.utils.readiterators.SamHeaderAndIterator;
+import org.broadinstitute.dropseqrna.utils.readiterators.parallel.ReadMode;
 import org.broadinstitute.dropseqrna.utils.readpairs.ReadPair;
 import picard.cmdline.CommandLineProgram;
 import picard.cmdline.StandardOptionDefinitions;
@@ -105,6 +106,14 @@ extends CommandLineProgram {
     @Argument(doc = "Number of threads that encode and compress the output BAM.  1 keeps the htsjdk writer.  More than 1 uses ParallelBamWriter: the same records and header, but different compressed block boundaries, and no index or MD5 file (the htsjdk writer is used, with a warning, if one is requested).")
     public int WRITER_THREADS = 1;
 
+    @Hidden
+    @Argument(optional = true, doc = "How the input is read, see ReadMode.  AUTO reads a single unaligned input with htsjdk async IO.  For tuning.")
+    public ReadMode READ_MODE = ReadMode.AUTO;
+
+    @Hidden
+    @Argument(optional = true, doc = "Number of threads that decode input records when READ_MODE uses a decode pool.  Default: NUM_THREADS - 1.  For tuning.")
+    public Integer READER_THREADS;
+
     @Override
     protected int doWork() {
         INPUT = FileListParsingUtils.expandPicardHtsPathList(INPUT);
@@ -130,15 +139,19 @@ extends CommandLineProgram {
             }
         }
         final SamHeaderAndIterator  headerAndIterator = SamFileMergeUtil.mergeInputPaths(inputPaths, true,
-                SamReaderFactory.makeDefault(), Math.max(1, NUM_THREADS - 1));
-        log.info("Writing output: ", NUM_THREADS > 1 ? "async IO, separate writer thread" :
-                "synchronous IO, calling thread");
+                SamReaderFactory.makeDefault(),
+                READER_THREADS != null ? READER_THREADS : Math.max(1, NUM_THREADS - 1), READ_MODE);
         final SAMFileWriter samFileWriter = WRITER_THREADS > 1
                 ? ParallelBamWriter.open(headerAndIterator.header, true, OUTPUT, WRITER_THREADS,
                         IOUtil.getCompressionLevel(), CREATE_INDEX, false)
                 : new SAMFileWriterFactory().setCreateIndex(CREATE_INDEX).
                 setUseAsyncIo(NUM_THREADS > 1).
                 makeSAMOrBAMWriter(headerAndIterator.header, true, OUTPUT);
+        // ParallelBamWriter.open returns the htsjdk writer (synchronous) when an index or MD5 file was requested.
+        log.info("Writing output: ", samFileWriter instanceof ParallelBamWriter
+                ? "ParallelBamWriter, " + WRITER_THREADS + " encode/compress threads"
+                : NUM_THREADS > 1 && WRITER_THREADS == 1 ? "htsjdk async IO, separate writer thread"
+                : "htsjdk writer, synchronous IO, calling thread");
 
         SamHeaderUtil.addPgRecord(headerAndIterator.header, this);
         final BarcodeCorrector barcodeCorrector = new BarcodeCorrector(ARGUMENT_COLLECTION);

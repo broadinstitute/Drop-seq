@@ -46,6 +46,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -98,6 +99,10 @@ public class ParallelBamWriter extends SAMFileWriterImpl {
     private final int maxInFlight;
     private final ExecutorService pool;
     private final ArrayDeque<Future<byte[]>> inFlight = new ArrayDeque<>();
+
+    /** Each pool thread keeps one encoder for all its batches, so a deflater is not made and freed for every batch. */
+    private final ThreadLocal<BatchEncoder> encoders = new ThreadLocal<>();
+    private final List<BatchEncoder> allEncoders = Collections.synchronizedList(new ArrayList<>());
 
     private List<SAMRecord> batch;
     private int batchesSubmitted = 0;
@@ -209,7 +214,7 @@ public class ParallelBamWriter extends SAMFileWriterImpl {
             rethrowFailure();
             if (!batch.isEmpty()) submitBatch();
             while (!inFlight.isEmpty()) writeOldest();
-            writeToFile(compress(List.of(), true));
+            writeToFile(endOfFileBlock());
             out.flush();
         } catch (IOException e) {
             throw new RuntimeIOException("Error writing " + filename, e);
@@ -219,6 +224,10 @@ public class ParallelBamWriter extends SAMFileWriterImpl {
                 pool.awaitTermination(60, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+            }
+            // The pool threads have stopped.  Closing without the end-of-file block: the one that ends the file is written above.
+            synchronized (allEncoders) {
+                for (final BatchEncoder encoder : allEncoders) encoder.close();
             }
             CloserUtil.close(out);
         }
@@ -269,23 +278,55 @@ public class ParallelBamWriter extends SAMFileWriterImpl {
     private byte[] encodeBatch(final List<SAMRecord> records, final int index) throws IOException {
         final IntConsumer hook = beforeBatchEncode;
         if (hook != null) hook.accept(index);
-        return compress(records, false);
+        BatchEncoder encoder = encoders.get();
+        if (encoder == null) {
+            encoder = new BatchEncoder(getFileHeader(), level);
+            encoders.set(encoder);
+            allEncoders.add(encoder);
+        }
+        return encoder.encode(records);
     }
 
-    /** Encodes and compresses records with htsjdk, with the BGZF end-of-file block after them only if {@code endOfFile}. */
-    private byte[] compress(final List<SAMRecord> records, final boolean endOfFile) throws IOException {
-        final ByteArrayOutputStream bytes = new ByteArrayOutputStream(Math.max(64, records.size() * BYTES_PER_RECORD_ESTIMATE));
-        // No file: the output goes to the byte array, and the Path is only used by htsjdk to name the stream.
+    /** The BGZF end-of-file block, made by htsjdk as the end of an otherwise empty stream. */
+    private byte[] endOfFileBlock() throws IOException {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream(64);
         final BlockCompressedOutputStream bgzf = new BlockCompressedOutputStream(bytes, (Path) null, level);
-        try {
-            // The codec is not thread safe, so each batch has its own.  Encoding only reads the header.
-            final BAMRecordCodec codec = new BAMRecordCodec(getFileHeader());
-            codec.setOutputStream(bgzf);
-            for (final SAMRecord record : records) codec.encode(record);
-        } finally {
-            // Closed exactly once: close() after close(boolean) would write a second end-of-file block.
-            bgzf.close(endOfFile);
-        }
+        bgzf.close(true);
         return bytes.toByteArray();
+    }
+
+    /**
+     * Encodes and compresses batches of records with htsjdk, on one thread.  The deflater and buffers are reused from
+     * one batch to the next.  Each batch ends with {@link BlockCompressedOutputStream#flush()}, which completes the
+     * BGZF block, so blocks end where batches end and the bytes of a batch do not depend on the batches before it.
+     */
+    private static final class BatchEncoder {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream(DEFAULT_BATCH_RECORDS * BYTES_PER_RECORD_ESTIMATE);
+        private final BlockCompressedOutputStream bgzf;
+        private final BAMRecordCodec codec;
+
+        // No file: the output goes to the byte array, and the Path is only used by htsjdk to name the stream.
+        BatchEncoder(final SAMFileHeader header, final int level) {
+            bgzf = new BlockCompressedOutputStream(bytes, (Path) null, level);
+            // The codec is not thread safe, so each thread has its own.  Encoding only reads the header.
+            codec = new BAMRecordCodec(header);
+            codec.setOutputStream(bgzf);
+        }
+
+        byte[] encode(final List<SAMRecord> records) throws IOException {
+            for (final SAMRecord record : records) codec.encode(record);
+            bgzf.flush();
+            final byte[] blocks = bytes.toByteArray();
+            bytes.reset();
+            return blocks;
+        }
+
+        void close() {
+            try {
+                bgzf.close(false);
+            } catch (IOException e) {
+                throw new RuntimeIOException(e);
+            }
+        }
     }
 }

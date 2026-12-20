@@ -33,6 +33,9 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -42,7 +45,8 @@ import java.util.function.IntConsumer;
 
 /**
  * Writes a BGZF file, compressing blocks in parallel.  It is built only on htsjdk's public API: each block of
- * uncompressed data is compressed by its own {@link BlockCompressedOutputStream}, and the file ends with the
+ * uncompressed data is compressed by a {@link BlockCompressedOutputStream} (one per compression thread, reused for
+ * all that thread's blocks, so no deflater is made and freed for every block), and the file ends with the
  * standard BGZF end-of-file block, which that class writes.  The result is a valid BGZF file (so tools such as
  * tabix and htsjdk understand it), which is also valid gzip: any gzip reader (zcat, java.util.zip.GZIPInputStream,
  * R, Python) reads it as the original bytes.  The compressed bytes differ from those of a single-member
@@ -69,6 +73,10 @@ public class ParallelBgzfOutputStream extends OutputStream {
     private final int maxInFlight;
     private final ExecutorService pool;                          // null when numThreads == 1
     private final ArrayDeque<Future<byte[]>> inFlight = new ArrayDeque<>();
+
+    /** Each compression thread keeps one encoder for all its blocks. */
+    private final ThreadLocal<BlockEncoder> encoders = new ThreadLocal<>();
+    private final List<BlockEncoder> allEncoders = Collections.synchronizedList(new ArrayList<>());
 
     private byte[] block;
     private int blockLength = 0;
@@ -157,7 +165,7 @@ public class ParallelBgzfOutputStream extends OutputStream {
             if (blockLength > 0) submitBlock();
             while (!inFlight.isEmpty()) writeOldest();
             // The end-of-file block.  With nothing written this is also all that an empty file contains.
-            out.write(compress(new byte[0], 0, true));
+            out.write(endOfFileBlock());
             out.flush();
         } finally {
             if (pool != null) {
@@ -167,6 +175,10 @@ public class ParallelBgzfOutputStream extends OutputStream {
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
+            }
+            // The workers have stopped.  Closing without the end-of-file block: the one that ends the file is written above.
+            synchronized (allEncoders) {
+                for (final BlockEncoder encoder : allEncoders) encoder.close();
             }
             out.close();
         }
@@ -221,23 +233,50 @@ public class ParallelBgzfOutputStream extends OutputStream {
         final IntConsumer hook = beforeBlockDeflate;
         if (hook != null) hook.accept(index);
         try {
-            return compress(data, length, false);
+            BlockEncoder encoder = encoders.get();
+            if (encoder == null) {
+                encoder = new BlockEncoder(level);
+                encoders.set(encoder);
+                allEncoders.add(encoder);
+            }
+            return encoder.compress(data, length);
         } catch (RuntimeException e) {
             throw new IOException("Error compressing gzip block " + index, e);
         }
     }
 
-    /** Compresses one block with htsjdk, with the end-of-file block after it only if {@code endOfFile}. */
-    private byte[] compress(final byte[] data, final int length, final boolean endOfFile) throws IOException {
-        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+    /** The BGZF end-of-file block, made by htsjdk as the end of an otherwise empty stream.  With nothing written this is also all that an empty file contains. */
+    private byte[] endOfFileBlock() throws IOException {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream(64);
         // No file: the output goes to the byte array, and the Path is only used by htsjdk to name the stream.
         final BlockCompressedOutputStream bgzf = new BlockCompressedOutputStream(bytes, (Path) null, level);
-        try {
-            bgzf.write(data, 0, length);
-        } finally {
-            // Closed exactly once: close() after close(boolean) would write a second end-of-file block.
-            bgzf.close(endOfFile);
-        }
+        bgzf.close(true);
         return bytes.toByteArray();
+    }
+
+    /**
+     * Compresses blocks with htsjdk, on one thread.  The deflater and buffers are reused from one block to the next.
+     * Each block ends with {@link BlockCompressedOutputStream#flush()}, which completes the BGZF blocks, so the bytes
+     * of a block do not depend on the blocks before it.
+     */
+    private static final class BlockEncoder {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final BlockCompressedOutputStream bgzf;
+
+        BlockEncoder(final int level) {
+            bgzf = new BlockCompressedOutputStream(bytes, (Path) null, level);
+        }
+
+        byte[] compress(final byte[] data, final int length) throws IOException {
+            bgzf.write(data, 0, length);
+            bgzf.flush();
+            final byte[] blocks = bytes.toByteArray();
+            bytes.reset();
+            return blocks;
+        }
+
+        void close() throws IOException {
+            bgzf.close(false);
+        }
     }
 }
